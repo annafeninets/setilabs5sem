@@ -4,32 +4,32 @@
 #include <system_error>
 
 namespace {
-constexpr int kMaxEvents = 256;
+    constexpr int kMaxEvents = 256;
 
-[[noreturn]] void fail(const char* what) {
-    throw std::system_error(errno, std::generic_category(), what);
-}
+    [[noreturn]] void fail(const char* what) {
+        throw std::system_error(errno, std::generic_category(), what);
+    }
 }
 
 Epoll::Epoll() : fd_(epoll_create1(EPOLL_CLOEXEC)) {
     if (!fd_.valid()) fail("epoll_create1");
 }
 
-void Epoll::add(int fd, uint32_t events, EventHandler* handler) {
+bool Epoll::add(int fd, uint32_t events, EventHandler* handler) {
     epoll_event ev{};
     ev.events = events;
     ev.data.ptr = handler;
-    epoll_ctl(fd_.get(), EPOLL_CTL_ADD, fd, &ev);
+    return epoll_ctl(fd_.get(), EPOLL_CTL_ADD, fd, &ev) == 0;
 }
 
-void Epoll::modify(int fd, uint32_t events, EventHandler* handler) {
+bool Epoll::modify(int fd, uint32_t events, EventHandler* handler) {
     epoll_event ev{};
     ev.events = events;
     ev.data.ptr = handler;
-    epoll_ctl(fd_.get(), EPOLL_CTL_MOD, fd, &ev);
+    return epoll_ctl(fd_.get(), EPOLL_CTL_MOD, fd, &ev) == 0;
 }
 
-void Epoll::remove(int fd) { epoll_ctl(fd_.get(), EPOLL_CTL_DEL, fd, nullptr); }
+bool Epoll::remove(int fd) { return epoll_ctl(fd_.get(), EPOLL_CTL_DEL, fd, nullptr) == 0; }
 
 void Epoll::poll(int timeoutMs) {
     epoll_event evs[kMaxEvents];
@@ -43,23 +43,26 @@ void Epoll::poll(int timeoutMs) {
     }
 }
 
-void Watch::set(int fd, uint32_t mask) {
-    if (registered_ && fd != fd_) remove();
+bool Watch::set(int fd, uint32_t mask) {
+    bool ok = true;
+    if (registered_ && fd != fd_) ok = remove();
     fd_ = fd;
-    if (mask == 0) {
-        remove();
-    } else if (!registered_) {
-        epoll_.add(fd, mask, &handler_);
+    if (mask == 0) return remove() && ok;
+    if (!registered_) {
+        if (!epoll_.add(fd, mask, &handler_)) return false;
         registered_ = true;
         mask_ = mask;
     } else if (mask != mask_) {
-        epoll_.modify(fd, mask, &handler_);
+        if (!epoll_.modify(fd, mask, &handler_)) return false;
         mask_ = mask;
     }
+    return ok;
 }
 
-void Watch::remove() {
-    if (registered_) epoll_.remove(fd_);
+bool Watch::remove() {
+    bool ok = true;
+    if (registered_) ok = epoll_.remove(fd_);
     registered_ = false;
     mask_ = 0;
+    return ok;
 }

@@ -16,9 +16,9 @@ class Epoll {
 public:
     Epoll();
 
-    void add(int fd, uint32_t events, EventHandler* handler);
-    void modify(int fd, uint32_t events, EventHandler* handler);
-    void remove(int fd);
+    bool add(int fd, uint32_t events, EventHandler* handler);
+    bool modify(int fd, uint32_t events, EventHandler* handler);
+    bool remove(int fd);
 
     void poll(int timeoutMs);
 
@@ -33,8 +33,8 @@ public:
     Watch(const Watch&) = delete;
     Watch& operator=(const Watch&) = delete;
 
-    void set(int fd, uint32_t mask);
-    void remove();
+    bool set(int fd, uint32_t mask);
+    bool remove();
 
 private:
     Epoll& epoll_;

@@ -67,7 +67,12 @@ int main(int argc, char** argv) {
             return kExitUsage;
         }
     } else {
-        resolver = dns::systemResolver();
+        if (!dns::systemResolver(resolver)) {
+            std::fprintf(stderr,
+                         "cannot determine the system DNS resolver (no IPv4 nameserver in /etc/resolv.conf); "
+                         "pass it as the second argument: <ipv4>:<port>\n");
+            return kExitFatal;
+        }
     }
 
     signal(SIGPIPE, SIG_IGN);

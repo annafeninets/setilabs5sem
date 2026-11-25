@@ -13,13 +13,14 @@
 
 #include "epoll.hpp"
 #include "fd.hpp"
+#include "logger.hpp"
 
 class DnsResolver : public EventHandler {
 public:
     using Callback = std::function<void(std::vector<in_addr>)>;
     using Id = uint16_t;
 
-    DnsResolver(Epoll& epoll, const sockaddr_in& server);
+    DnsResolver(Epoll& epoll, Logger& logger, const sockaddr_in& server);
 
     bool resolve(const std::string& host, Callback callback, Id& id);
     void cancel(Id id);
@@ -39,8 +40,9 @@ private:
         int attempts;
     };
 
-    bool sendQuery(const std::vector<uint8_t>& query);
+    void transmit(const Request& req);
 
+    Logger& logger_;
     FileDescriptor fd_;
     Watch watch_;
     sockaddr_in server_{};

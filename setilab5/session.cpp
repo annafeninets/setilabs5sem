@@ -24,16 +24,19 @@ std::string printable(const std::string& text) {
     return out;
 }
 
+bool peerGone(int err) { return err == ECONNRESET || err == EPIPE; }
+
 void setNoDelay(int fd) {
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 }
 }
 
-Session::Session(FileDescriptor client, Epoll& epoll, DnsResolver& dns, const CredentialStore& credentials,
-                 ClosedCallback onClosed)
+Session::Session(FileDescriptor client, Epoll& epoll, Logger& logger, DnsResolver& dns,
+                 const CredentialStore& credentials, ClosedCallback onClosed)
     : client_(std::move(client)),
       epoll_(epoll),
+      logger_(logger),
       dns_(dns),
       credentials_(credentials),
       onClosed_(std::move(onClosed)),
@@ -50,7 +53,7 @@ void Session::log(const char* fmt, ...) const {
     va_start(ap, fmt);
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
-    std::fprintf(stderr, "[%s] %s\n", peer_.c_str(), msg);
+    logger_.print("[%s] %s", peer_.c_str(), msg);
 }
 
 void Session::start() {
@@ -61,7 +64,10 @@ void Session::start() {
         inet_ntop(AF_INET, &pa.sin_addr, ip, sizeof ip);
     peer_ = std::string(ip) + ":" + std::to_string(ntohs(pa.sin_port));
     setNoDelay(client_.get());
-    clientWatch_.set(client_.get(), EPOLLIN);
+    if (!clientWatch_.set(client_.get(), EPOLLIN)) {
+        log("ERROR: epoll_ctl: %s", std::strerror(errno));
+        close();
+    }
 }
 
 void Session::closeRemote() {
@@ -86,43 +92,46 @@ void Session::fail(uint8_t replyCode, const std::string& reason) {
     if (dnsPending_) dns_.cancel(dnsId_);
     dnsPending_ = false;
     c2r_.clear();
+    state_ = State::Failing;
+    if (clientWrShut_) return close();
     auto msg = socks5::makeReply(replyCode);
     r2c_.append(msg.data(), msg.size());
-    state_ = State::Failing;
     progress();
+}
+
+void Session::clientWriteBroken() {
+    r2c_.clear();
+    clientWrShut_ = true;
+    bool canForward = (state_ == State::Resolving || state_ == State::Connecting) && !c2r_.empty();
+    if (state_ != State::Relay && !canForward) close();
+}
+
+void Session::remoteWriteBroken() {
+    c2r_.clear();
+    remoteWrShut_ = true;
 }
 
 void Session::onClientEvent(uint32_t ev) {
     if (closed_) return;
-    if (ev & EPOLLERR) {
-        log("ERROR: client socket error");
-        return close();
-    }
-    if (ev & EPOLLIN) {
+    if (ev & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
         readClient();
         if (closed_) return;
     }
-    if ((ev & EPOLLHUP) && !(ev & EPOLLIN)) return close();
     progress();
 }
 
 void Session::onRemoteEvent(uint32_t ev) {
     if (closed_) return;
     if (state_ == State::Connecting) return onConnectResult();
-    if (ev & EPOLLERR) {
-        log("ERROR: connection to %s: socket error", target_.c_str());
-        return close();
-    }
-    if (ev & EPOLLIN) {
+    if (ev & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
         readRemote();
         if (closed_) return;
     }
-    if ((ev & EPOLLHUP) && !(ev & EPOLLIN)) return close();
     progress();
 }
 
 void Session::readClient() {
-    if (clientEof_ || c2r_.space() == 0) return;
+    if (state_ == State::Failing || clientEof_ || c2r_.space() == 0 || remoteWrShut_) return;
     size_t n;
     uint8_t* p = c2r_.writePtr(n);
     ssize_t r = recv(client_.get(), p, n, 0);
@@ -131,18 +140,24 @@ void Session::readClient() {
         if (state_ == State::Greeting || state_ == State::Auth || state_ == State::Request) parseHandshake();
     } else if (r == 0) {
         clientEof_ = true;
-        if (state_ != State::Relay) {
+        if (state_ == State::Greeting || state_ == State::Auth || state_ == State::Request) {
             log("client disconnected before the connection was established");
             close();
         }
-    } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+    } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        return;
+    } else if (peerGone(errno)) {
+        log("ERROR: client connection reset");
+        clientEof_ = true;
+        clientWriteBroken();
+    } else {
         log("ERROR: reading from client: %s", std::strerror(errno));
         close();
     }
 }
 
 void Session::readRemote() {
-    if (state_ != State::Relay || remoteEof_ || r2c_.space() == 0) return;
+    if (state_ != State::Relay || remoteEof_ || r2c_.space() == 0 || clientWrShut_) return;
     size_t n;
     uint8_t* p = r2c_.writePtr(n);
     ssize_t r = recv(remote_.get(), p, n, 0);
@@ -150,7 +165,13 @@ void Session::readRemote() {
         r2c_.commit(static_cast<size_t>(r));
     } else if (r == 0) {
         remoteEof_ = true;
-    } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+    } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        return;
+    } else if (peerGone(errno)) {
+        log("ERROR: connection to %s reset by peer", target_.c_str());
+        remoteEof_ = true;
+        remoteWriteBroken();
+    } else {
         log("ERROR: reading from %s: %s", target_.c_str(), std::strerror(errno));
         close();
     }
@@ -165,13 +186,13 @@ void Session::parseHandshake() {
             return close();
         }
         c2r_.consume(g.consumed);
-        bool authRequired = !credentials_.empty();
+        bool authConfigured = !credentials_.empty();
         uint8_t method = socks5::kAuthNoAcceptable;
-        if (authRequired && g.passwordOffered) method = socks5::kAuthPassword;
-        if (!authRequired && g.noAuthOffered) method = socks5::kAuthNone;
+        if (authConfigured && g.passwordOffered) method = socks5::kAuthPassword;
+        else if (g.noAuthOffered) method = socks5::kAuthNone;
         if (method == socks5::kAuthNoAcceptable) {
-            log(authRequired ? "ERROR: client does not offer username/password authentication"
-                             : "ERROR: client does not offer the no-authentication method");
+            log(authConfigured ? "ERROR: client offers neither username/password nor no-authentication method"
+                               : "ERROR: client does not offer the no-authentication method");
             c2r_.clear();
             r2c_.clear();
             auto msg = socks5::makeMethodReply(socks5::kAuthNoAcceptable);
@@ -239,7 +260,7 @@ void Session::parseHandshake() {
 void Session::startResolve() {
     bool sent = dns_.resolve(
         host_, [this](std::vector<in_addr> addrs) { onResolved(std::move(addrs)); }, dnsId_);
-    if (!sent) return fail(socks5::kRepHostUnreachable, "cannot send DNS query for " + host_);
+    if (!sent) return fail(socks5::kRepHostUnreachable, "cannot start resolving " + host_);
     dnsPending_ = true;
     state_ = State::Resolving;
 }
@@ -284,7 +305,7 @@ void Session::connectNext(int lastErr) {
 void Session::onConnectResult() {
     int err = 0;
     socklen_t l = sizeof err;
-    getsockopt(remote_.get(), SOL_SOCKET, SO_ERROR, &err, &l);
+    if (getsockopt(remote_.get(), SOL_SOCKET, SO_ERROR, &err, &l) < 0) err = errno;
     if (err != 0) {
         closeRemote();
         connectNext(err);
@@ -296,9 +317,15 @@ void Session::onConnectResult() {
 void Session::onConnected() {
     sockaddr_in bound{};
     socklen_t l = sizeof bound;
-    getsockname(remote_.get(), reinterpret_cast<sockaddr*>(&bound), &l);
-    auto msg = socks5::makeReply(socks5::kRepSucceeded, &bound);
-    r2c_.append(msg.data(), msg.size());
+    if (getsockname(remote_.get(), reinterpret_cast<sockaddr*>(&bound), &l) < 0) {
+        int err = errno;
+        closeRemote();
+        return fail(socks5::kRepGeneralFailure, "getsockname for " + target_ + ": " + std::strerror(err));
+    }
+    if (!clientWrShut_) {
+        auto msg = socks5::makeReply(socks5::kRepSucceeded, &bound);
+        r2c_.append(msg.data(), msg.size());
+    }
     state_ = State::Relay;
 
     char ip[INET_ADDRSTRLEN];
@@ -307,22 +334,38 @@ void Session::onConnected() {
     progress();
 }
 
-bool Session::flush(int fd, Buffer& buf) {
+void Session::flush(int fd, Buffer& buf, bool toClient) {
     ssize_t r = send(fd, buf.readPtr(), buf.size(), MSG_NOSIGNAL);
     if (r > 0) {
         buf.consume(static_cast<size_t>(r));
-        return true;
+        return;
     }
-    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return true;
-    log("ERROR: sending data: %s", std::strerror(errno));
+    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
+    int err = errno;
+    if (peerGone(err)) {
+        if (toClient) {
+            log("ERROR: sending to client: %s", std::strerror(err));
+            clientWriteBroken();
+        } else {
+            log("ERROR: sending to %s: %s", target_.c_str(), std::strerror(err));
+            remoteWriteBroken();
+        }
+        return;
+    }
+    log("ERROR: sending data: %s", std::strerror(err));
     close();
-    return false;
 }
 
 void Session::progress() {
     if (closed_) return;
-    if (!r2c_.empty() && !flush(client_.get(), r2c_)) return;
-    if (state_ == State::Relay && !c2r_.empty() && !flush(remote_.get(), c2r_)) return;
+    if (!r2c_.empty()) {
+        flush(client_.get(), r2c_, true);
+        if (closed_) return;
+    }
+    if (state_ == State::Relay && !c2r_.empty()) {
+        flush(remote_.get(), c2r_, false);
+        if (closed_) return;
+    }
 
     if (state_ == State::Failing) {
         if (r2c_.empty()) close();
@@ -359,13 +402,17 @@ void Session::updateInterest() {
             rm |= EPOLLOUT;
             break;
         case State::Relay:
-            if (!clientEof_ && c2r_.space() > 0) cm |= EPOLLIN;
-            if (!remoteEof_ && r2c_.space() > 0) rm |= EPOLLIN;
+            if (!clientEof_ && !remoteWrShut_ && c2r_.space() > 0) cm |= EPOLLIN;
+            if (!remoteEof_ && !clientWrShut_ && r2c_.space() > 0) rm |= EPOLLIN;
             if (!c2r_.empty()) rm |= EPOLLOUT;
             break;
     }
     if (!r2c_.empty()) cm |= EPOLLOUT;
 
-    clientWatch_.set(client_.get(), cm);
-    if (remote_.valid()) remoteWatch_.set(remote_.get(), rm);
+    bool ok = clientWatch_.set(client_.get(), cm);
+    if (ok && remote_.valid()) ok = remoteWatch_.set(remote_.get(), rm);
+    if (!ok) {
+        log("ERROR: epoll_ctl: %s", std::strerror(errno));
+        close();
+    }
 }

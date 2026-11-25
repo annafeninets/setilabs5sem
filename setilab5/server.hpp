@@ -11,6 +11,7 @@
 #include "credentials.hpp"
 #include "epoll.hpp"
 #include "fd.hpp"
+#include "logger.hpp"
 #include "resolver.hpp"
 #include "session.hpp"
 
@@ -31,6 +32,7 @@ private:
     int msUntilAcceptResume() const;
 
     Epoll epoll_;
+    Logger logger_;
     FileDescriptor listenFd_;
     Watch listenWatch_;
     DnsResolver dns_;

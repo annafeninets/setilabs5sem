@@ -12,6 +12,7 @@
 namespace {
 constexpr auto kAcceptRetryDelay = std::chrono::seconds(1);
 constexpr int kTimerSlackMs = 1;
+constexpr int kMaxAcceptsPerEvent = 64;
 
 [[noreturn]] void fail(const char* what) {
     throw std::system_error(errno, std::generic_category(), what);
@@ -19,9 +20,10 @@ constexpr int kTimerSlackMs = 1;
 }
 
 Server::Server(uint16_t port, const sockaddr_in& dnsServer, CredentialStore credentials)
-    : listenFd_(socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)),
+    : logger_(epoll_),
+      listenFd_(socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)),
       listenWatch_(epoll_, *this),
-      dns_(epoll_, dnsServer),
+      dns_(epoll_, logger_, dnsServer),
       credentials_(std::move(credentials)) {
     if (!listenFd_.valid()) fail("socket");
     int one = 1;
@@ -32,12 +34,12 @@ Server::Server(uint16_t port, const sockaddr_in& dnsServer, CredentialStore cred
     sa.sin_port = htons(port);
     if (bind(listenFd_.get(), reinterpret_cast<sockaddr*>(&sa), sizeof sa) < 0) fail("bind");
     if (listen(listenFd_.get(), SOMAXCONN) < 0) fail("listen");
-    listenWatch_.set(listenFd_.get(), EPOLLIN);
-    std::fprintf(stderr, "SOCKS5 proxy listening on port %u\n", port);
+    if (!listenWatch_.set(listenFd_.get(), EPOLLIN)) fail("epoll_ctl(listen)");
+    logger_.print("SOCKS5 proxy listening on port %u", port);
     if (credentials_.empty()) {
-        std::fprintf(stderr, "authentication: none\n");
+        logger_.print("authentication: none (method 0x00)");
     } else {
-        std::fprintf(stderr, "authentication: username/password (%zu users)\n", credentials_.size());
+        logger_.print("authentication: username/password, %zu users (method 0x02; clients offering only 0x00 are accepted without credentials)", credentials_.size());
     }
 }
 
@@ -55,16 +57,16 @@ void Server::run() {
 }
 
 void Server::onEvent(uint32_t) {
-    for (;;) {
+    for (int i = 0; i < kMaxAcceptsPerEvent; ++i) {
         int fd = accept4(listenFd_.get(), nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
         if (fd < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) return;
             if (errno == EINTR || errno == ECONNABORTED) continue;
-            std::fprintf(stderr, "ERROR: accept: %s\n", std::strerror(errno));
+            logger_.print("ERROR: accept: %s", std::strerror(errno));
             pauseAccept();
             return;
         }
-        auto session = std::make_unique<Session>(FileDescriptor(fd), epoll_, dns_, credentials_,
+        auto session = std::make_unique<Session>(FileDescriptor(fd), epoll_, logger_, dns_, credentials_,
                                                  [this](Session* s) { release(s); });
         Session* raw = session.get();
         sessions_.emplace(raw, std::move(session));
@@ -81,14 +83,18 @@ void Server::release(Session* session) {
 }
 
 void Server::pauseAccept() {
-    listenWatch_.set(listenFd_.get(), 0);
+    if (!listenWatch_.set(listenFd_.get(), 0)) fail("epoll_ctl(listen)");
     acceptPaused_ = true;
     acceptResumeAt_ = Clock::now() + kAcceptRetryDelay;
 }
 
 void Server::resumeAccept() {
+    if (!listenWatch_.set(listenFd_.get(), EPOLLIN)) {
+        logger_.print("ERROR: epoll_ctl(listen): %s", std::strerror(errno));
+        acceptResumeAt_ = Clock::now() + kAcceptRetryDelay;
+        return;
+    }
     acceptPaused_ = false;
-    listenWatch_.set(listenFd_.get(), EPOLLIN);
 }
 
 int Server::msUntilAcceptResume() const {

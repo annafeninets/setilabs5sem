@@ -11,14 +11,15 @@
 #include "credentials.hpp"
 #include "epoll.hpp"
 #include "fd.hpp"
+#include "logger.hpp"
 #include "resolver.hpp"
 
 class Session {
 public:
     using ClosedCallback = std::function<void(Session*)>;
 
-    Session(FileDescriptor client, Epoll& epoll, DnsResolver& dns, const CredentialStore& credentials,
-            ClosedCallback onClosed);
+    Session(FileDescriptor client, Epoll& epoll, Logger& logger, DnsResolver& dns,
+            const CredentialStore& credentials, ClosedCallback onClosed);
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
@@ -54,7 +55,9 @@ private:
 
     void readClient();
     void readRemote();
-    bool flush(int fd, Buffer& buf);
+    void flush(int fd, Buffer& buf, bool toClient);
+    void clientWriteBroken();
+    void remoteWriteBroken();
 
     void parseHandshake();
     void startResolve();
@@ -73,6 +76,7 @@ private:
     FileDescriptor client_;
     FileDescriptor remote_;
     Epoll& epoll_;
+    Logger& logger_;
     DnsResolver& dns_;
     const CredentialStore& credentials_;
     ClosedCallback onClosed_;

@@ -7,13 +7,21 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 namespace dns {
 
-bool buildQuery(uint16_t id, const std::string& host, std::vector<uint8_t>& out) {
+std::string normalizeHost(const std::string& host) {
     std::string h = host;
     if (!h.empty() && h.back() == '.') h.pop_back();
+    std::transform(h.begin(), h.end(), h.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return h;
+}
+
+bool buildQuery(uint16_t id, const std::string& host, std::vector<uint8_t>& out) {
+    const std::string& h = host;
     if (h.empty() || h.size() > kMaxHostnameLen) return false;
 
     out.clear();
@@ -78,6 +86,21 @@ static long readName(const uint8_t* p, size_t n, size_t pos, std::string* out) {
     return next;
 }
 
+namespace {
+struct Record {
+    std::string owner;
+    uint16_t type;
+    std::string target;
+    in_addr addr;
+};
+
+std::string lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+}
+
 bool parseResponse(const uint8_t* p, size_t n, Answer& out) {
     if (n < kHeaderSize) return false;
     auto get16 = [&](size_t pos) {
@@ -90,52 +113,69 @@ bool parseResponse(const uint8_t* p, size_t n, Answer& out) {
     if (!(flags & kFlagResponse)) return false;
     out.rcode = flags & kRcodeMask;
     uint16_t qd = get16(4), an = get16(6);
+    if (qd != kQdCountOne) return false;
 
     size_t pos = kHeaderSize;
-    for (uint16_t i = 0; i < qd; ++i) {
-        std::string name;
-        long next = readName(p, n, pos, &name);
-        if (next < 0 || static_cast<size_t>(next) + kQuestionFixedSize > n) return false;
-        if (i == 0) {
-            std::transform(name.begin(), name.end(), name.begin(),
-                           [](unsigned char c) { return std::tolower(c); });
-            out.qname = name;
-        }
-        pos = static_cast<size_t>(next) + kQuestionFixedSize;
-    }
-    if (qd == 0) return false;
+    std::string qname;
+    long next = readName(p, n, pos, &qname);
+    if (next < 0 || static_cast<size_t>(next) + kQuestionFixedSize > n) return false;
+    uint16_t qtype = get16(static_cast<size_t>(next));
+    uint16_t qclass = get16(static_cast<size_t>(next) + kQClassOffset);
+    if (qtype != kQTypeA || qclass != kQClassIN) return false;
+    out.qname = lower(qname);
+    pos = static_cast<size_t>(next) + kQuestionFixedSize;
 
+    std::vector<Record> records;
     for (uint16_t i = 0; i < an; ++i) {
-        long next = readName(p, n, pos, nullptr);
+        std::string owner;
+        next = readName(p, n, pos, &owner);
         if (next < 0 || static_cast<size_t>(next) + kRrFixedSize > n) return false;
         pos = static_cast<size_t>(next);
         uint16_t type = get16(pos), cls = get16(pos + 2), rdlen = get16(pos + 8);
         pos += kRrFixedSize;
         if (pos + rdlen > n) return false;
-        if (type == kQTypeA && cls == kQClassIN && rdlen == kARecordLen) {
-            in_addr a;
-            std::memcpy(&a, p + pos, kARecordLen);
-            out.addrs.push_back(a);
+        if (cls == kQClassIN) {
+            Record rec{lower(owner), type, std::string(), in_addr{}};
+            if (type == kQTypeA && rdlen == kARecordLen) {
+                std::memcpy(&rec.addr, p + pos, kARecordLen);
+                records.push_back(std::move(rec));
+            } else if (type == kQTypeCname) {
+                std::string target;
+                if (readName(p, pos + rdlen, pos, &target) < 0) return false;
+                rec.target = lower(target);
+                records.push_back(std::move(rec));
+            }
         }
         pos += rdlen;
+    }
+
+    std::set<std::string> names{out.qname};
+    for (bool grown = true; grown;) {
+        grown = false;
+        for (const Record& rec : records) {
+            if (rec.type == kQTypeCname && names.count(rec.owner) && names.insert(rec.target).second) {
+                grown = true;
+            }
+        }
+    }
+    for (const Record& rec : records) {
+        if (rec.type == kQTypeA && names.count(rec.owner)) out.addrs.push_back(rec.addr);
     }
     return true;
 }
 
 bool parseResolverAddress(const std::string& text, sockaddr_in& out) {
-    std::string ip = text;
-    long port = kDnsPort;
     size_t colon = text.find(':');
-    if (colon != std::string::npos) {
-        ip = text.substr(0, colon);
-        std::string digits = text.substr(colon + 1);
-        if (digits.empty() || digits.size() > kMaxPortDigits ||
-            digits.find_first_not_of("0123456789") != std::string::npos) {
-            return false;
-        }
-        port = std::strtol(digits.c_str(), nullptr, 10);
-        if (port < kMinPort || port > kMaxPort) return false;
+    if (colon == std::string::npos) return false;
+    std::string ip = text.substr(0, colon);
+    std::string digits = text.substr(colon + 1);
+    if (digits.empty() || digits.size() > kMaxPortDigits ||
+        digits.find_first_not_of("0123456789") != std::string::npos) {
+        return false;
     }
+    long port = std::strtol(digits.c_str(), nullptr, 10);
+    if (port < kMinPort || port > kMaxPort) return false;
+
     sockaddr_in sa{};
     sa.sin_family = AF_INET;
     if (inet_pton(AF_INET, ip.c_str(), &sa.sin_addr) != 1) return false;
@@ -144,7 +184,7 @@ bool parseResolverAddress(const std::string& text, sockaddr_in& out) {
     return true;
 }
 
-sockaddr_in systemResolver() {
+bool systemResolver(sockaddr_in& out) {
     sockaddr_in sa{};
     sa.sin_family = AF_INET;
     sa.sin_port = htons(kDnsPort);
@@ -156,10 +196,10 @@ sockaddr_in systemResolver() {
         std::string key, val;
         if ((ss >> key >> val) && key == "nameserver" &&
             inet_pton(AF_INET, val.c_str(), &sa.sin_addr) == 1) {
-            return sa;
+            out = sa;
+            return true;
         }
     }
-    inet_pton(AF_INET, kDefaultResolver, &sa.sin_addr);
-    return sa;
+    return false;
 }
 }

@@ -15,6 +15,8 @@ add_executable(socks5_proxy main.cpp server.cpp session.cpp resolver.cpp epoll.c
         server.hpp
         credentials.cpp
         credentials.hpp
+        logger.cpp
+        logger.hpp
 )
 
 if(MSVC)

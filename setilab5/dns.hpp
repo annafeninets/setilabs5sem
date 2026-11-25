@@ -22,10 +22,12 @@ namespace dns {
     constexpr uint16_t kCountZero = 0;
 
     constexpr uint16_t kQTypeA = 1;
+    constexpr uint16_t kQTypeCname = 5;
     constexpr uint16_t kQClassIN = 1;
 
     constexpr size_t kHeaderSize = 12;
     constexpr size_t kQuestionFixedSize = 4;
+    constexpr size_t kQClassOffset = 2;
     constexpr size_t kRrFixedSize = 10;
     constexpr size_t kARecordLen = 4;
 
@@ -37,7 +39,6 @@ namespace dns {
     constexpr long kMinPort = 1;
     constexpr long kMaxPort = 65535;
     constexpr size_t kMaxPortDigits = 5;
-    constexpr const char* kDefaultResolver = "8.8.8.8";
 
     struct Answer {
         uint16_t id = 0;
@@ -46,12 +47,14 @@ namespace dns {
         std::vector<in_addr> addrs;
     };
 
+    std::string normalizeHost(const std::string& host);
+
     bool buildQuery(uint16_t id, const std::string& host, std::vector<uint8_t>& out);
 
     bool parseResponse(const uint8_t* p, size_t n, Answer& out);
 
     bool parseResolverAddress(const std::string& text, sockaddr_in& out);
 
-    sockaddr_in systemResolver();
+    bool systemResolver(sockaddr_in& out);
 
 }
