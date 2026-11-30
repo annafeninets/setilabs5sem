@@ -48,22 +48,30 @@ bool DnsResolver::resolve(const std::string& host, Callback callback, Id& id) {
     if (!dns::buildQuery(id, name, query)) return false;
     logger_.print("resolve %s", name.c_str());
     auto deadline = Clock::now() + kAttemptTimeout;
-    auto result = pending_.emplace(id, Request{name, deadline, std::move(callback), std::move(query), 1});
+    auto result = pending_.emplace(id, Request{name, deadline, std::move(callback), std::move(query), 0});
     deadlines_.emplace_back(deadline, id);
-    transmit(result.first->second);
+    Request& req = result.first->second;
+    if (transmit(req)) {
+        req.attempts = 1;
+    } else {
+        req.deadline = Clock::now() + kAttemptTimeout;
+        deadlines_.emplace_back(req.deadline, id);
+    }
     return true;
 }
 
-void DnsResolver::transmit(const Request& req) {
+bool DnsResolver::transmit(Request& req) {
     ssize_t r;
     do {
         r = sendto(fd_.get(), req.query.data(), req.query.size(), 0, reinterpret_cast<const sockaddr*>(&server_),
                    sizeof server_);
     } while (r < 0 && errno == EINTR);
-    if (r >= 0) return;
+    if (r >= 0) return true;
     int err = errno;
+    if (err == EAGAIN || err == EWOULDBLOCK) return false;
     logger_.print("WARNING: resolve %s: cannot send query (attempt %d of %d): %s", req.host.c_str(), req.attempts,
                   kMaxAttempts, std::strerror(err));
+    return false;
 }
 
 void DnsResolver::cancel(Id id) { pending_.erase(id); }
@@ -115,11 +123,12 @@ int DnsResolver::processTimeouts() {
         deadlines_.pop_front();
         Request& req = it->second;
         if (req.attempts < kMaxAttempts) {
-            ++req.attempts;
+            if (transmit(req)) {
+                ++req.attempts;
+                logger_.print("resolve %s: no answer, attempt %d of %d", req.host.c_str(), req.attempts, kMaxAttempts);
+            }
             req.deadline = Clock::now() + kAttemptTimeout;
             deadlines_.emplace_back(req.deadline, id);
-            logger_.print("resolve %s: no answer, attempt %d of %d", req.host.c_str(), req.attempts, kMaxAttempts);
-            transmit(req);
             continue;
         }
         logger_.print("ERROR: resolve %s: no answer after %d attempts", req.host.c_str(), req.attempts);

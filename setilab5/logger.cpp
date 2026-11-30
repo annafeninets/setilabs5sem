@@ -19,7 +19,9 @@ Logger::Logger(Epoll& epoll)
     : epoll_(epoll),
       watch_(epoll, *this),
       own_(open(kStderrPath, O_WRONLY | O_APPEND | O_NONBLOCK | O_CLOEXEC)),
-      fd_(own_.valid() ? own_.get() : kStderrFd) {}
+      fd_(own_.valid() ? own_.get() : -1) {
+    if (!own_.valid()) broken_ = true;
+}
 
 void Logger::print(const char* fmt, ...) {
     va_list ap;
@@ -46,6 +48,7 @@ void Logger::vprint(const char* fmt, va_list ap) {
 }
 
 bool Logger::writable() const {
+    if (fd_ < 0) return false;
     if (own_.valid()) return true;
     pollfd p{};
     p.fd = fd_;
@@ -81,11 +84,17 @@ void Logger::drain() {
 }
 
 void Logger::updateWatch() {
-    if (broken_ || pending_.empty()) {
-        watch_.set(fd_, 0);
+    if (broken_ || pending_.empty() || fd_ < 0) {
+        if (!watch_.set(fd_ < 0 ? -1 : fd_, 0) && !broken_) {
+            broken_ = true;
+            pending_.clear();
+        }
         return;
     }
-    watch_.set(fd_, EPOLLOUT);
+    if (!watch_.set(fd_, EPOLLOUT)) {
+        broken_ = true;
+        pending_.clear();
+    }
 }
 
 void Logger::onEvent(uint32_t) { drain(); }

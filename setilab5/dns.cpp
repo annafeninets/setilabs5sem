@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -129,11 +130,11 @@ bool parseResponse(const uint8_t* p, size_t n, Answer& out) {
     for (uint16_t i = 0; i < an; ++i) {
         std::string owner;
         next = readName(p, n, pos, &owner);
-        if (next < 0 || static_cast<size_t>(next) + kRrFixedSize > n) return false;
+        if (next < 0 || static_cast<size_t>(next) + kRrFixedSize > n) break;
         pos = static_cast<size_t>(next);
         uint16_t type = get16(pos), cls = get16(pos + 2), rdlen = get16(pos + 8);
         pos += kRrFixedSize;
-        if (pos + rdlen > n) return false;
+        if (pos + rdlen > n) break;
         if (cls == kQClassIN) {
             Record rec{lower(owner), type, std::string(), in_addr{}};
             if (type == kQTypeA && rdlen == kARecordLen) {
@@ -141,7 +142,9 @@ bool parseResponse(const uint8_t* p, size_t n, Answer& out) {
                 records.push_back(std::move(rec));
             } else if (type == kQTypeCname) {
                 std::string target;
-                if (readName(p, pos + rdlen, pos, &target) < 0) return false;
+                long nameEnd = readName(p, pos + rdlen, pos, &target);
+                if (nameEnd < 0) break;
+                if (static_cast<size_t>(nameEnd) != pos + rdlen) break;
                 rec.target = lower(target);
                 records.push_back(std::move(rec));
             }
@@ -149,15 +152,23 @@ bool parseResponse(const uint8_t* p, size_t n, Answer& out) {
         pos += rdlen;
     }
 
-    std::set<std::string> names{out.qname};
-    for (bool grown = true; grown;) {
-        grown = false;
-        for (const Record& rec : records) {
-            if (rec.type == kQTypeCname && names.count(rec.owner) && names.insert(rec.target).second) {
-                grown = true;
-            }
-        }
+    std::map<std::string, std::string> cnames;
+    for (const Record& rec : records) {
+        if (rec.type != kQTypeCname) continue;
+        auto it = cnames.find(rec.owner);
+        if (it != cnames.end() && it->second != rec.target) return false;
+        cnames[rec.owner] = rec.target;
     }
+
+    std::set<std::string> names;
+    std::string cur = out.qname;
+    for (;;) {
+        if (!names.insert(cur).second) return false;
+        auto it = cnames.find(cur);
+        if (it == cnames.end()) break;
+        cur = it->second;
+    }
+
     for (const Record& rec : records) {
         if (rec.type == kQTypeA && names.count(rec.owner)) out.addrs.push_back(rec.addr);
     }

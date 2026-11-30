@@ -122,7 +122,7 @@ uint8_t replyForErrno(int err) {
         case EHOSTUNREACH:
             return kRepHostUnreachable;
         case ETIMEDOUT:
-            return kRepTtlExpired;
+            return kRepHostUnreachable;
         case EACCES:
         case EPERM:
             return kRepNotAllowed;

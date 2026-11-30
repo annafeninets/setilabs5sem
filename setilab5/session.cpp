@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
+#include <chrono>
 #include <cstring>
 
 #include "socks5.hpp"
@@ -15,6 +16,8 @@
 namespace {
 constexpr size_t kBufSize = 64 * 1024;
 constexpr size_t kLogBufSize = 512;
+constexpr auto kFailTimeout = std::chrono::seconds(10);
+using Clock = std::chrono::steady_clock;
 
 std::string printable(const std::string& text) {
     std::string out(text);
@@ -93,6 +96,7 @@ void Session::fail(uint8_t replyCode, const std::string& reason) {
     dnsPending_ = false;
     c2r_.clear();
     state_ = State::Failing;
+    failDeadline_ = Clock::now() + kFailTimeout;
     if (clientWrShut_) return close();
     auto msg = socks5::makeReply(replyCode);
     r2c_.append(msg.data(), msg.size());
@@ -114,8 +118,16 @@ void Session::remoteWriteBroken() {
 void Session::onClientEvent(uint32_t ev) {
     if (closed_) return;
     if (ev & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
+        bool canRead = state_ != State::Failing && !clientEof_ && !remoteWrShut_ && c2r_.space() > 0;
         readClient();
         if (closed_) return;
+        if ((ev & (EPOLLHUP | EPOLLERR)) && !clientEof_) {
+            if (canRead || c2r_.space() > 0) {
+                clientEof_ = true;
+            } else {
+                clientHup_ = true;
+            }
+        }
     }
     progress();
 }
@@ -124,14 +136,28 @@ void Session::onRemoteEvent(uint32_t ev) {
     if (closed_) return;
     if (state_ == State::Connecting) return onConnectResult();
     if (ev & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
+        bool canRead = state_ == State::Relay && !remoteEof_ && !clientWrShut_ && r2c_.space() > 0;
         readRemote();
         if (closed_) return;
+        if ((ev & (EPOLLHUP | EPOLLERR)) && !remoteEof_) {
+            if (canRead || r2c_.space() > 0) {
+                remoteEof_ = true;
+            } else {
+                remoteHup_ = true;
+            }
+        }
     }
     progress();
 }
 
 void Session::readClient() {
-    if (state_ == State::Failing || clientEof_ || c2r_.space() == 0 || remoteWrShut_) return;
+    if (state_ == State::Failing || clientEof_ || remoteWrShut_) return;
+    if (c2r_.space() == 0) return;
+    if (clientHup_) {
+        clientEof_ = true;
+        clientHup_ = false;
+        return;
+    }
     size_t n;
     uint8_t* p = c2r_.writePtr(n);
     ssize_t r = recv(client_.get(), p, n, 0);
@@ -157,7 +183,13 @@ void Session::readClient() {
 }
 
 void Session::readRemote() {
-    if (state_ != State::Relay || remoteEof_ || r2c_.space() == 0 || clientWrShut_) return;
+    if (state_ != State::Relay || remoteEof_ || clientWrShut_) return;
+    if (r2c_.space() == 0) return;
+    if (remoteHup_) {
+        remoteEof_ = true;
+        remoteHup_ = false;
+        return;
+    }
     size_t n;
     uint8_t* p = r2c_.writePtr(n);
     ssize_t r = recv(remote_.get(), p, n, 0);
@@ -188,16 +220,20 @@ void Session::parseHandshake() {
         c2r_.consume(g.consumed);
         bool authConfigured = !credentials_.empty();
         uint8_t method = socks5::kAuthNoAcceptable;
-        if (authConfigured && g.passwordOffered) method = socks5::kAuthPassword;
-        else if (g.noAuthOffered) method = socks5::kAuthNone;
+        if (authConfigured) {
+            if (g.passwordOffered) method = socks5::kAuthPassword;
+        } else if (g.noAuthOffered) {
+            method = socks5::kAuthNone;
+        }
         if (method == socks5::kAuthNoAcceptable) {
-            log(authConfigured ? "ERROR: client offers neither username/password nor no-authentication method"
+            log(authConfigured ? "ERROR: client does not offer the username/password method"
                                : "ERROR: client does not offer the no-authentication method");
             c2r_.clear();
             r2c_.clear();
             auto msg = socks5::makeMethodReply(socks5::kAuthNoAcceptable);
             r2c_.append(msg.data(), msg.size());
             state_ = State::Failing;
+            failDeadline_ = Clock::now() + kFailTimeout;
             return;
         }
         auto msg = socks5::makeMethodReply(method);
@@ -220,6 +256,7 @@ void Session::parseHandshake() {
             c2r_.clear();
             r2c_.append(msg.data(), msg.size());
             state_ = State::Failing;
+            failDeadline_ = Clock::now() + kFailTimeout;
             return;
         }
         log("authenticated as '%s'", printable(a.username).c_str());
@@ -369,17 +406,28 @@ void Session::progress() {
 
     if (state_ == State::Failing) {
         if (r2c_.empty()) close();
-        else updateInterest();
+        else if (Clock::now() >= failDeadline_) {
+            log("ERROR: timed out while sending failure reply");
+            close();
+        } else updateInterest();
         return;
     }
     if (state_ == State::Relay) {
         if (clientEof_ && c2r_.empty() && !remoteWrShut_) {
-            shutdown(remote_.get(), SHUT_WR);
-            remoteWrShut_ = true;
+            if (shutdown(remote_.get(), SHUT_WR) < 0 && errno != ENOTCONN && errno != EINVAL) {
+                log("ERROR: shutdown write to %s: %s", target_.c_str(), std::strerror(errno));
+                remoteWriteBroken();
+            } else {
+                remoteWrShut_ = true;
+            }
         }
         if (remoteEof_ && r2c_.empty() && !clientWrShut_) {
-            shutdown(client_.get(), SHUT_WR);
-            clientWrShut_ = true;
+            if (shutdown(client_.get(), SHUT_WR) < 0 && errno != ENOTCONN && errno != EINVAL) {
+                log("ERROR: shutdown write to client: %s", std::strerror(errno));
+                clientWriteBroken();
+            } else {
+                clientWrShut_ = true;
+            }
         }
         if (remoteWrShut_ && clientWrShut_) return close();
     }
@@ -388,6 +436,8 @@ void Session::progress() {
 
 void Session::updateInterest() {
     uint32_t cm = 0, rm = 0;
+    const bool clientReadable = !clientEof_ && !remoteWrShut_ && c2r_.space() > 0;
+    const bool remoteReadable = !remoteEof_ && !clientWrShut_ && r2c_.space() > 0;
     switch (state_) {
         case State::Failing:
             break;
@@ -395,15 +445,15 @@ void Session::updateInterest() {
         case State::Auth:
         case State::Request:
         case State::Resolving:
-            if (!clientEof_ && c2r_.space() > 0) cm |= EPOLLIN;
+            if (clientReadable) cm |= EPOLLIN;
             break;
         case State::Connecting:
-            if (!clientEof_ && c2r_.space() > 0) cm |= EPOLLIN;
+            if (clientReadable) cm |= EPOLLIN;
             rm |= EPOLLOUT;
             break;
         case State::Relay:
-            if (!clientEof_ && !remoteWrShut_ && c2r_.space() > 0) cm |= EPOLLIN;
-            if (!remoteEof_ && !clientWrShut_ && r2c_.space() > 0) rm |= EPOLLIN;
+            if (clientReadable) cm |= EPOLLIN;
+            if (remoteReadable) rm |= EPOLLIN;
             if (!c2r_.empty()) rm |= EPOLLOUT;
             break;
     }

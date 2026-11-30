@@ -2,6 +2,7 @@
 
 #include <netinet/in.h>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -25,6 +26,17 @@ public:
 
     void start();
     bool closed() const { return closed_; }
+    void onFailTimeout() {
+        if (closed_ || state_ != State::Failing) return;
+        log("ERROR: timed out while sending failure reply");
+        close();
+    }
+    int failTimeoutMs() const {
+        if (closed_ || state_ != State::Failing) return -1;
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(failDeadline_ - Clock::now()).count();
+        if (ms <= 0) return 0;
+        return static_cast<int>(ms);
+    }
 
 private:
     enum class State {
@@ -92,6 +104,11 @@ private:
     bool remoteEof_ = false;
     bool remoteWrShut_ = false;
     bool clientWrShut_ = false;
+    bool clientHup_ = false;
+    bool remoteHup_ = false;
+
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point failDeadline_{};
 
     std::string peer_;
     std::string target_;

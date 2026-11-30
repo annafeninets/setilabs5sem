@@ -40,7 +40,7 @@ private:
         int attempts;
     };
 
-    void transmit(const Request& req);
+    bool transmit(Request& req);
 
     Logger& logger_;
     FileDescriptor fd_;

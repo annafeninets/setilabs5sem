@@ -39,7 +39,7 @@ Server::Server(uint16_t port, const sockaddr_in& dnsServer, CredentialStore cred
     if (credentials_.empty()) {
         logger_.print("authentication: none (method 0x00)");
     } else {
-        logger_.print("authentication: username/password, %zu users (method 0x02; clients offering only 0x00 are accepted without credentials)", credentials_.size());
+        logger_.print("authentication: username/password, %zu users (method 0x02)", credentials_.size());
     }
 }
 
@@ -51,7 +51,19 @@ void Server::run() {
             int wait = msUntilAcceptResume();
             if (timeout < 0 || wait < timeout) timeout = wait;
         }
+        for (auto& entry : sessions_) {
+            int wait = entry.first->failTimeoutMs();
+            if (wait < 0) continue;
+            if (timeout < 0 || wait < timeout) timeout = wait;
+        }
         epoll_.poll(timeout);
+        std::vector<Session*> failing;
+        for (auto& entry : sessions_) {
+            if (entry.first->failTimeoutMs() == 0) failing.push_back(entry.first);
+        }
+        for (Session* s : failing) {
+            if (!s->closed()) s->onFailTimeout();
+        }
         graveyard_.clear();
     }
 }
