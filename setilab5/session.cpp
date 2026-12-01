@@ -17,6 +17,8 @@ namespace {
 constexpr size_t kBufSize = 64 * 1024;
 constexpr size_t kLogBufSize = 512;
 constexpr auto kFailTimeout = std::chrono::seconds(10);
+constexpr auto kHandshakeTimeout = std::chrono::seconds(10);
+constexpr auto kConnectTimeout = std::chrono::seconds(10);
 using Clock = std::chrono::steady_clock;
 
 std::string printable(const std::string& text) {
@@ -67,6 +69,7 @@ void Session::start() {
         inet_ntop(AF_INET, &pa.sin_addr, ip, sizeof ip);
     peer_ = std::string(ip) + ":" + std::to_string(ntohs(pa.sin_port));
     setNoDelay(client_.get());
+    stateDeadline_ = Clock::now() + kHandshakeTimeout;
     if (!clientWatch_.set(client_.get(), EPOLLIN)) {
         log("ERROR: epoll_ctl: %s", std::strerror(errno));
         close();
@@ -118,15 +121,10 @@ void Session::remoteWriteBroken() {
 void Session::onClientEvent(uint32_t ev) {
     if (closed_) return;
     if (ev & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
-        bool canRead = state_ != State::Failing && !clientEof_ && !remoteWrShut_ && c2r_.space() > 0;
         readClient();
         if (closed_) return;
         if ((ev & (EPOLLHUP | EPOLLERR)) && !clientEof_) {
-            if (canRead || c2r_.space() > 0) {
-                clientEof_ = true;
-            } else {
-                clientHup_ = true;
-            }
+            clientHup_ = true;
         }
     }
     progress();
@@ -136,15 +134,10 @@ void Session::onRemoteEvent(uint32_t ev) {
     if (closed_) return;
     if (state_ == State::Connecting) return onConnectResult();
     if (ev & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
-        bool canRead = state_ == State::Relay && !remoteEof_ && !clientWrShut_ && r2c_.space() > 0;
         readRemote();
         if (closed_) return;
         if ((ev & (EPOLLHUP | EPOLLERR)) && !remoteEof_) {
-            if (canRead || r2c_.space() > 0) {
-                remoteEof_ = true;
-            } else {
-                remoteHup_ = true;
-            }
+            remoteHup_ = true;
         }
     }
     progress();
@@ -153,16 +146,12 @@ void Session::onRemoteEvent(uint32_t ev) {
 void Session::readClient() {
     if (state_ == State::Failing || clientEof_ || remoteWrShut_) return;
     if (c2r_.space() == 0) return;
-    if (clientHup_) {
-        clientEof_ = true;
-        clientHup_ = false;
-        return;
-    }
     size_t n;
     uint8_t* p = c2r_.writePtr(n);
     ssize_t r = recv(client_.get(), p, n, 0);
     if (r > 0) {
         c2r_.commit(static_cast<size_t>(r));
+        clientHup_ = false;
         if (state_ == State::Greeting || state_ == State::Auth || state_ == State::Request) parseHandshake();
     } else if (r == 0) {
         clientEof_ = true;
@@ -185,16 +174,12 @@ void Session::readClient() {
 void Session::readRemote() {
     if (state_ != State::Relay || remoteEof_ || clientWrShut_) return;
     if (r2c_.space() == 0) return;
-    if (remoteHup_) {
-        remoteEof_ = true;
-        remoteHup_ = false;
-        return;
-    }
     size_t n;
     uint8_t* p = r2c_.writePtr(n);
     ssize_t r = recv(remote_.get(), p, n, 0);
     if (r > 0) {
         r2c_.commit(static_cast<size_t>(r));
+        remoteHup_ = false;
     } else if (r == 0) {
         remoteEof_ = true;
     } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
@@ -220,8 +205,8 @@ void Session::parseHandshake() {
         c2r_.consume(g.consumed);
         bool authConfigured = !credentials_.empty();
         uint8_t method = socks5::kAuthNoAcceptable;
-        if (authConfigured) {
-            if (g.passwordOffered) method = socks5::kAuthPassword;
+        if (authConfigured && g.passwordOffered) {
+            method = socks5::kAuthPassword;
         } else if (g.noAuthOffered) {
             method = socks5::kAuthNone;
         }
@@ -331,6 +316,7 @@ void Session::connectNext(int lastErr) {
         setNoDelay(fd.get());
         remote_ = std::move(fd);
         state_ = State::Connecting;
+        stateDeadline_ = Clock::now() + kConnectTimeout;
         if (r == 0) onConnected();
         else updateInterest();
         return;
@@ -464,5 +450,32 @@ void Session::updateInterest() {
     if (!ok) {
         log("ERROR: epoll_ctl: %s", std::strerror(errno));
         close();
+    }
+}
+
+int Session::timeoutMs() const {
+    if (closed_) return -1;
+    Clock::time_point deadline;
+    if (state_ == State::Failing) deadline = failDeadline_;
+    else if (state_ == State::Greeting || state_ == State::Auth || state_ == State::Request ||
+             state_ == State::Resolving || state_ == State::Connecting) deadline = stateDeadline_;
+    else return -1;
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+    return ms <= 0 ? 0 : static_cast<int>(ms);
+}
+
+void Session::onTimeout() {
+    if (closed_) return;
+    if (state_ == State::Failing) {
+        log("ERROR: timed out while sending failure reply");
+        close();
+        return;
+    }
+    if (state_ == State::Connecting) {
+        closeRemote();
+        fail(socks5::kRepHostUnreachable, "connection attempt timed out for " + target_);
+    } else if (state_ == State::Greeting || state_ == State::Auth || state_ == State::Request ||
+               state_ == State::Resolving) {
+        fail(socks5::kRepGeneralFailure, "timed out during SOCKS handshake or DNS resolution");
     }
 }

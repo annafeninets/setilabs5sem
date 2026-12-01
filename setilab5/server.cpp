@@ -51,18 +51,17 @@ void Server::run() {
             int wait = msUntilAcceptResume();
             if (timeout < 0 || wait < timeout) timeout = wait;
         }
-        for (auto& entry : sessions_) {
-            int wait = entry.first->failTimeoutMs();
-            if (wait < 0) continue;
-            if (timeout < 0 || wait < timeout) timeout = wait;
-        }
+        // Session deadlines are checked in one pass after poll; cap idle sleep
+        // to keep handshake/connect timeout handling responsive.
+        constexpr int kSessionTimerResolutionMs = 250;
+        if (timeout < 0 || timeout > kSessionTimerResolutionMs) timeout = kSessionTimerResolutionMs;
         epoll_.poll(timeout);
-        std::vector<Session*> failing;
+        std::vector<Session*> timedOut;
         for (auto& entry : sessions_) {
-            if (entry.first->failTimeoutMs() == 0) failing.push_back(entry.first);
+            if (entry.first->timeoutMs() == 0) timedOut.push_back(entry.first);
         }
-        for (Session* s : failing) {
-            if (!s->closed()) s->onFailTimeout();
+        for (Session* s : timedOut) {
+            if (!s->closed()) s->onTimeout();
         }
         graveyard_.clear();
     }

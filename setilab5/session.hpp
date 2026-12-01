@@ -31,12 +31,8 @@ public:
         log("ERROR: timed out while sending failure reply");
         close();
     }
-    int failTimeoutMs() const {
-        if (closed_ || state_ != State::Failing) return -1;
-        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(failDeadline_ - Clock::now()).count();
-        if (ms <= 0) return 0;
-        return static_cast<int>(ms);
-    }
+    int timeoutMs() const;
+    void onTimeout();
 
 private:
     enum class State {
@@ -109,6 +105,7 @@ private:
 
     using Clock = std::chrono::steady_clock;
     Clock::time_point failDeadline_{};
+    Clock::time_point stateDeadline_{};
 
     std::string peer_;
     std::string target_;

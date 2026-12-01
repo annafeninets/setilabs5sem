@@ -114,6 +114,7 @@ bool parseResponse(const uint8_t* p, size_t n, Answer& out) {
     if (!(flags & kFlagResponse)) return false;
     out.rcode = flags & kRcodeMask;
     uint16_t qd = get16(4), an = get16(6);
+    const bool truncated = (flags & 0x0200) != 0;
     if (qd != kQdCountOne) return false;
 
     size_t pos = kHeaderSize;
@@ -130,11 +131,17 @@ bool parseResponse(const uint8_t* p, size_t n, Answer& out) {
     for (uint16_t i = 0; i < an; ++i) {
         std::string owner;
         next = readName(p, n, pos, &owner);
-        if (next < 0 || static_cast<size_t>(next) + kRrFixedSize > n) break;
+        if (next < 0 || static_cast<size_t>(next) + kRrFixedSize > n) {
+            if (!truncated) return false;
+            break;
+        }
         pos = static_cast<size_t>(next);
         uint16_t type = get16(pos), cls = get16(pos + 2), rdlen = get16(pos + 8);
         pos += kRrFixedSize;
-        if (pos + rdlen > n) break;
+        if (pos + rdlen > n) {
+            if (!truncated) return false;
+            break;
+        }
         if (cls == kQClassIN) {
             Record rec{lower(owner), type, std::string(), in_addr{}};
             if (type == kQTypeA && rdlen == kARecordLen) {
@@ -143,8 +150,10 @@ bool parseResponse(const uint8_t* p, size_t n, Answer& out) {
             } else if (type == kQTypeCname) {
                 std::string target;
                 long nameEnd = readName(p, pos + rdlen, pos, &target);
-                if (nameEnd < 0) break;
-                if (static_cast<size_t>(nameEnd) != pos + rdlen) break;
+                if (nameEnd < 0 || static_cast<size_t>(nameEnd) != pos + rdlen) {
+                    if (!truncated) return false;
+                    break;
+                }
                 rec.target = lower(target);
                 records.push_back(std::move(rec));
             }
@@ -153,8 +162,13 @@ bool parseResponse(const uint8_t* p, size_t n, Answer& out) {
     }
 
     std::map<std::string, std::string> cnames;
+    std::set<std::string> aOwners;
+    for (const Record& rec : records) {
+        if (rec.type == kQTypeA) aOwners.insert(rec.owner);
+    }
     for (const Record& rec : records) {
         if (rec.type != kQTypeCname) continue;
+        if (aOwners.count(rec.owner)) return false;
         auto it = cnames.find(rec.owner);
         if (it != cnames.end() && it->second != rec.target) return false;
         cnames[rec.owner] = rec.target;
