@@ -1,3 +1,6 @@
 .idea/
 *.zip
 cmake-build-*/
+setilab4/build
+setilab4/cmake-build-debug
+setilab4/.idea
