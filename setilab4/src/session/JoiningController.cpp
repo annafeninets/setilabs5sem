@@ -120,7 +120,7 @@ void JoiningController::onTick() {
         if (!recoveryStart_) recoveryStart_ = now;
         for (const GameInfo& g : s_.catalog.findByName(t_.gameName)) {
             if (g.master == t_.master) continue;
-            s_.messenger.retarget(t_.master, g.master, std::nullopt);
+            s_.messenger.retarget(t_.master, g.master, std::nullopt);  // тот же Join, тот же номер
             t_.master = g.master;
             t_.config = g.config;
             attemptStart_ = lastHeard_ = now;

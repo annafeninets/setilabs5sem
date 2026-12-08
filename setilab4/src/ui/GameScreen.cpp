@@ -10,7 +10,7 @@ namespace snakes::ui {
 
 namespace {
 int pairFor(int playerId) { return kPairSnake0 + (playerId % 6); }
-}
+}  // namespace
 
 
 void GameScreen::handleKey(const Key& k) {
@@ -135,6 +135,10 @@ void GameScreen::drawSide(const SessionView& v, int top, int left, int width) {
     if (ctx_.cheaterMode) {
         y += 1;
         put(y++, left, "=== CHEATER-MOD ===", COLOR_PAIR(kPairGood) | A_BOLD);
+        put(y++, left, "M — стать MASTER (все игроки остаются)", COLOR_PAIR(kPairBad) | A_BOLD);
+        if (v.selfRole == NodeRole::Master) {
+            put(y++, left, "F — +еда   T — ход", COLOR_PAIR(kPairSelect) | A_BOLD);
+        }
         put(y++, left, "state_order=" + std::to_string(v.stateOrder) + "  next_id=" + std::to_string(v.nextPlayerId));
         put(y++, left, "self id=" + std::to_string(v.selfId) + "  snakes=" + std::to_string(v.snakeCount) + "/" +
                            std::to_string(limits::kMaxSnakes));
@@ -145,10 +149,10 @@ void GameScreen::drawSide(const SessionView& v, int top, int left, int width) {
                 "#" + std::to_string(p.id) + " " + toString(p.role) + "/" + toString(p.status) + " " + ep,
                 COLOR_PAIR(kPairDim));
         }
-        put(y++, left, "M — УЗУРПИРОВАТЬ MASTER (из любой роли)", COLOR_PAIR(kPairBad) | A_BOLD);
-        put(y++, left, "  (старый MASTER/DEPUTY «отключены», инъекция State)", COLOR_PAIR(kPairDim));
         if (v.selfRole == NodeRole::Master) {
-            put(y++, left, "F — еда   T — ход (уже MASTER)", COLOR_PAIR(kPairSelect));
+            put(y++, left, "F — force food   T — force step", COLOR_PAIR(kPairSelect) | A_BOLD);
+        } else {
+            put(y++, left, "(force F/T только у MASTER)", COLOR_PAIR(kPairDim));
         }
     }
     (void)width;
@@ -181,7 +185,7 @@ void GameScreen::draw() {
         strip = "Вы играете.";
     put(LINES - 3, 1, strip, A_BOLD);
     if (ctx_.cheaterMode)
-        put(LINES - 2, 1, "CHEAT: ~выкл  M=стать MASTER  F=еда T=ход  | панель справа",
+        put(LINES - 2, 1, "CHEAT: ~выкл  M=MASTER  F=+еда  T=ход",
             COLOR_PAIR(kPairGood) | A_BOLD);
     else if (!ctx_.node.notice().empty())
         put(LINES - 2, 1, ctx_.node.notice(),
@@ -201,4 +205,4 @@ void ConnectingScreen::draw() {
     if (!ctx_.node.notice().empty()) put(LINES / 2 + 3, 2, ctx_.node.notice(), COLOR_PAIR(kPairBad));
 }
 
-}
+}  // namespace snakes::ui

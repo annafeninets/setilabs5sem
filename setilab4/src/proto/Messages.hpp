@@ -28,7 +28,7 @@ struct GamePlayerDto {
 
 struct SnakeDto {
     std::int32_t playerId = 0;
-    std::vector<Coord> points;
+    std::vector<Coord> points;  // голова (абсолютно), затем осевые смещения
     Direction headDirection = Direction::Right;
 };
 

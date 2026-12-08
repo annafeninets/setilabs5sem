@@ -41,11 +41,8 @@ private:
     struct Entry {
         GameInfo info;
         TimePoint lastSeen;
-        std::int32_t masterId = 0;
     };
-    using Key = std::tuple<std::string, GameSource, std::int32_t>;
-
-    static std::int32_t extractMasterId(const std::vector<proto::GamePlayerDto>& players);
+    using Key = std::tuple<std::string, GameSource, std::uint32_t, std::uint16_t>;
 
     const IClock& clock_;
     Millis ttl_;

@@ -39,4 +39,4 @@ SessionView buildView(const GameModel& model, std::int32_t selfId) {
     return v;
 }
 
-}
+}  // namespace snakes

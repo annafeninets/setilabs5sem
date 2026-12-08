@@ -2,16 +2,7 @@
 
 namespace snakes {
 
-std::int32_t GameCatalog::extractMasterId(const std::vector<proto::GamePlayerDto>& players) {
-    for (const auto& p : players)
-        if (p.role == NodeRole::Master) return p.id;
-    return 0;
-}
-
 void GameCatalog::update(const proto::GameAnnouncementDto& a, const Endpoint& from, GameSource source) {
-    const std::int32_t masterId = extractMasterId(a.players);
-    const std::int32_t keyId = masterId > 0 ? masterId : -static_cast<std::int32_t>(from.port);
-
     GameInfo info;
     info.name = a.gameName;
     info.master = from;
@@ -24,15 +15,8 @@ void GameCatalog::update(const proto::GameAnnouncementDto& a, const Endpoint& fr
     info.canJoin = a.canJoin;
     info.source = source;
 
-    Key key{info.name, source, keyId};
-    auto it = entries_.find(key);
-    if (it != entries_.end()) {
-        it->second.info = std::move(info);
-        it->second.lastSeen = clock_.now();
-        it->second.masterId = masterId;
-    } else {
-        entries_.emplace(key, Entry{std::move(info), clock_.now(), masterId});
-    }
+    Key key{info.name, source, from.ip, from.port};
+    entries_[key] = Entry{std::move(info), clock_.now()};
 }
 
 void GameCatalog::prune() {

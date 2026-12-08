@@ -57,6 +57,7 @@ public:
     void setRole(std::int32_t id, NodeRole role);
     std::vector<std::int32_t> step();
     void replenishFood();
+    int forceAddFood(int count = 3);
     bool advanceOrder();
     void setStateOrder(std::int32_t v) { stateOrder_ = v; }
 

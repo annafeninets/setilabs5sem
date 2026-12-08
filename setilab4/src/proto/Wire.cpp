@@ -54,7 +54,7 @@ bool Reader::readVarint(std::uint64_t& out) {
     for (int shift = 0; shift < 70; shift += 7) {
         if (pos_ >= data_.size()) return false;
         unsigned char b = static_cast<unsigned char>(data_[pos_++]);
-        if (shift == 63 && b > 1) return false;
+        if (shift == 63 && b > 1) return false;  // переполнение 64 бит
         out |= std::uint64_t(b & 0x7F) << shift;
         if (!(b & 0x80)) return true;
     }

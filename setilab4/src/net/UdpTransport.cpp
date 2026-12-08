@@ -117,6 +117,7 @@ bool UdpTransport::isSelf(const Endpoint& ep) const {
 }
 
 Endpoint UdpTransport::localEndpoint() const {
+    // предпочитаем не-loopback адрес; иначе любой локальный; иначе 127.0.0.1
     std::uint32_t chosen = 0;
     for (std::uint32_t ip : localAddresses_) {
         if ((ip >> 24) == 127) continue;
@@ -124,7 +125,7 @@ Endpoint UdpTransport::localEndpoint() const {
         break;
     }
     if (chosen == 0 && !localAddresses_.empty()) chosen = *localAddresses_.begin();
-    if (chosen == 0) chosen = 0x7F000001u;
+    if (chosen == 0) chosen = 0x7F000001u;  // 127.0.0.1
     return Endpoint{chosen, localPort_};
 }
 

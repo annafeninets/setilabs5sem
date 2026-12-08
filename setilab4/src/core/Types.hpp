@@ -4,11 +4,13 @@
 
 namespace snakes {
 
+// --- роли и статусы (протокол v2) ---
 enum class NodeRole : int { Normal = 0, Master = 1, Deputy = 2 };
 enum class PlayerStatus : int { Playing = 0, Viewing = 1 };
 enum class PlayerType : int { Human = 0, Robot = 1 };
 enum class Direction : int { Up = 1, Down = 2, Left = 3, Right = 4 };
 
+// --- лимиты протокола / ТЗ ---
 namespace limits {
 constexpr int kMaxParticipants = 6;
 constexpr int kMaxSnakes = 4;
@@ -32,8 +34,9 @@ constexpr int kDefaultWidth = 40;
 constexpr int kDefaultHeight = 30;
 constexpr int kDefaultFoodStatic = 1;
 constexpr int kDefaultStateDelayMs = 1000;
-}
+}  // namespace limits
 
+// --- сетевые константы ---
 namespace netcfg {
 constexpr const char* kMulticastGroup = "239.192.0.4";
 constexpr std::uint16_t kMulticastPort = 9193;
@@ -61,8 +64,9 @@ constexpr int kServerHeardWindowMs = 5000;
 constexpr std::size_t kDedupWindow = 1024;
 constexpr std::size_t kMaxPendingPerPeer = 64;
 constexpr std::size_t kMaxTrackedPeers = 64;
-}
+}  // namespace timing
 
+// короткие имена для обратной совместимости внутри snakes::
 using limits::kMaxParticipants;
 using limits::kMaxSnakes;
 using limits::kMinSnakeLength;
@@ -114,4 +118,4 @@ inline const char* toString(PlayerStatus s) {
     return s == PlayerStatus::Playing ? "PLAYING" : "VIEWING";
 }
 
-}
+}  // namespace snakes

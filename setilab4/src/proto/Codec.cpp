@@ -304,7 +304,7 @@ std::optional<GameMessage> Codec::decode(std::string_view datagram) {
             case 11: if (f.type != wire::kVarint) return std::nullopt; m.receiverId = asInt32(f); break;
             case 13:
                 if (f.type != wire::kVarint) return std::nullopt;
-                if (f.varint != std::uint64_t(kProtocolVersion)) return std::nullopt;
+                if (f.varint != std::uint64_t(kProtocolVersion)) return std::nullopt;  // чужие версии игнорируем
                 hasVersion = true;
                 break;
             case 17: { std::string s; if (!readString(f, s)) return std::nullopt; m.gameName = s; break; }

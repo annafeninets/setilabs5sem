@@ -70,7 +70,7 @@ std::int64_t ReliableMessenger::sendRequest(const Endpoint& to, std::optional<st
                 break;
             }
         }
-        if (queue.size() >= params_.maxPendingPerPeer) return m.msgSeq;
+        if (queue.size() >= params_.maxPendingPerPeer) return m.msgSeq;  // нечего вытеснять: сообщение пропускаем
     }
     while (!queue.empty() && queue.begin()->first <= m.msgSeq - std::int64_t(params_.dedupWindow))
         queue.erase(queue.begin());

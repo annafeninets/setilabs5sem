@@ -14,7 +14,7 @@ struct UiContext {
     std::function<bool()> multicastAvailable;
     std::string playerName;
     bool quit = false;
-    bool cheaterMode = false;
+    bool cheaterMode = false;   // toggle ~ in game
 };
 
-}
+}  // namespace snakes::ui

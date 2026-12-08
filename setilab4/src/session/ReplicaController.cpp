@@ -196,27 +196,12 @@ void ReplicaController::leave() {
 
 void ReplicaController::cheatUsurpMaster() {
     if (leaving_) return;
-    host_.notify("CHEAT: узурпация MASTER (инъекция роли)…", false);
-
+    host_.notify("CHEAT: узурпация MASTER", false);
     ModelSnapshot snap = model_.snapshot();
-    std::vector<Participant> kept;
-    std::set<std::int32_t> keepIds;
     for (auto& p : snap.participants) {
-        if (p.id == selfId_) {
-            p.role = NodeRole::Master;
-            kept.push_back(p);
-            keepIds.insert(p.id);
-        } else if (p.role != NodeRole::Master && p.role != NodeRole::Deputy) {
-            kept.push_back(p);
-            keepIds.insert(p.id);
-        }
+        if (p.id == selfId_) p.role = NodeRole::Master;
+        else if (p.role == NodeRole::Master || p.role == NodeRole::Deputy) p.role = NodeRole::Normal;
     }
-    snap.participants = std::move(kept);
-    std::vector<Snake> snakes;
-    for (const auto& s : snap.snakes)
-        if (keepIds.count(s.ownerId())) snakes.push_back(s);
-    snap.snakes = std::move(snakes);
-
     MasterInit mi;
     mi.origin = MasterInit::Origin::Cheat;
     mi.snapshot = std::move(snap);

@@ -69,8 +69,8 @@ void LobbyScreen::handleKey(const Key& k) {
         return;
     }
     switch (k.code) {
-        case 'q': case 'Q': case 0x439: case 0x419: ctx_.quit = true; break;
-        case 'c': case 'C': case 0x441: case 0x421: ctx_.node.clearNotice(); openCreateForm(); break;
+        case 'q': case 'Q': case 0x439: case 0x419: ctx_.quit = true; break;                       // q / й
+        case 'c': case 'C': case 0x441: case 0x421: ctx_.node.clearNotice(); openCreateForm(); break; // с
         case 's': case 'S': case 0x44B: case 0x42B: ctx_.node.clearNotice(); openServerCreateForm(); break;
         case 'v': case 'V': case 0x43C: case 0x41C: ctx_.node.clearNotice(); openJoinForm(true); break;
         case 'p': case 'P': case 0x437: case 0x417: case '\n': case '\r': ctx_.node.clearNotice(); openJoinForm(false); break;
@@ -97,7 +97,7 @@ void LobbyScreen::draw() {
         const GameInfo& g = games[i];
         int y = 5 + int(i) * 2;
         bool sel = i == selected_;
-        std::string badge = g.source == GameSource::CourseServer ? "[Сервер курса]" : "[Локальная сеть]";
+        std::string badge = (g.source == GameSource::CourseServer ? "[Сервер курса] " : "[Локальная сеть] ") + g.master.toString();
         put(y, 1, std::string(sel ? "> " : "  ") + pad(g.name, 24) + " " + badge, sel ? A_REVERSE | A_BOLD : A_BOLD);
         put(y + 1, 3, std::to_string(g.participants) + "/6 участников · " + std::to_string(g.snakes) + "/4 змейки · поле " +
                           std::to_string(g.config.width) + "×" + std::to_string(g.config.height) + " · ход " +

@@ -114,6 +114,8 @@ void GameNode::onDatagram(const Endpoint& from, const std::string& data, bool vi
     if (!msg) return;
     guarded([&] {
         if (msg->is<AnnouncementMsg>()) {
+            // Анонсы с разных интерфейсов одного узла (multicast loop) имеют разные source IP.
+            // Для «своих» пакетов канонизируем endpoint, иначе в списке появляются дубли.
             Endpoint masterKey = transport_.isSelf(from) ? transport_.localEndpoint() : from;
             for (const auto& g : msg->as<AnnouncementMsg>().games) {
                 if (!StateMapper::validAnnouncement(g)) continue;

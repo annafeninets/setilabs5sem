@@ -16,7 +16,7 @@ struct PlayerRow {
     NodeRole role = NodeRole::Normal;
     PlayerStatus status = PlayerStatus::Viewing;
     bool isSelf = false;
-    Endpoint endpoint;
+    Endpoint endpoint;           // для cheater-mod
     PlayerType type = PlayerType::Human;
 };
 
@@ -38,7 +38,7 @@ struct SessionView {
     int targetFood = 0;
     int foodOnField = 0;
     std::int32_t stateOrder = 0;
-    std::int32_t nextPlayerId = 0;
+    std::int32_t nextPlayerId = 0;   // для cheater-mod
     bool statusRequestPending = false;
     bool leaving = false;
     bool inviteRobotActive = false;
@@ -48,4 +48,4 @@ struct SessionView {
 
 SessionView buildView(const GameModel& model, std::int32_t selfId);
 
-}
+}  // namespace snakes

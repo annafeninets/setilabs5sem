@@ -28,4 +28,4 @@ struct GameConfig {
     }
 };
 
-}
+}  // namespace snakes

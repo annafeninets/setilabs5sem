@@ -53,7 +53,7 @@ std::optional<Snake> StateMapper::snakeFromDto(const proto::SnakeDto& dto, const
     }
     if (int(cells.size()) < kMinSnakeLength) return std::nullopt;
     std::set<Point> unique(cells.begin(), cells.end());
-    if (unique.size() != cells.size()) return std::nullopt;
+    if (unique.size() != cells.size()) return std::nullopt;  // тело само себя пересекает
     if (field.step(cells[0], dto.headDirection) == cells[1]) return std::nullopt;
     return Snake(dto.playerId, std::move(cells), dto.headDirection);
 }

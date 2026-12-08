@@ -132,7 +132,7 @@ void MasterController::handleSteer(const Participant& p, const GameMessage& m) {
         last = m.msgSeq;
         if (p.status == PlayerStatus::Playing) model_.steer(p.id, m.as<SteerMsg>().direction);
     }
-    s_.messenger.ack(Endpoint(p.endpoint), m.msgSeq, p.id);
+    s_.messenger.ack(Endpoint(p.endpoint), m.msgSeq, p.id);  // устаревшая команда подтверждается без применения
 }
 
 void MasterController::handleStatusChange(const Participant& p, const Endpoint& from, const GameMessage& m) {
@@ -280,6 +280,8 @@ void MasterController::requestStatus(PlayerStatus st) {
 }
 
 void MasterController::toggleRobotInvite() {
+    // Каждое нажатие R — один unicast AnnouncementMsg на сервер курса.
+    // Сервер отвечает JoinMsg робота; можно жать повторно до лимита 6 участников.
     if (!model_.hasFreeParticipantSlot()) {
         host_.notify("Нет свободных мест (максимум 6 участников)", true);
         return;
@@ -314,16 +316,18 @@ void MasterController::cheatForceStep() {
     host_.notify("cheater: принудительный ход", false);
 }
 
-void MasterController::cheatUsurpMaster() {
-    host_.notify("CHEAT: вы уже MASTER", false);
+void MasterController::cheatForceFood() {
+    int n = model_.forceAddFood(3);
+    if (!model_.advanceOrder()) {
+        host_.notify("CHEAT: state_order исчерпан", true);
+        return;
+    }
+    broadcastState();
+    host_.notify(n > 0 ? ("CHEAT: +"+std::to_string(n)+" еды") : "CHEAT: нет свободных клеток для еды", n == 0);
 }
 
-void MasterController::cheatForceFood() {
-    model_.replenishFood();
-    if (model_.advanceOrder()) {
-        broadcastState();
-        host_.notify("cheater: еда пополнена", false);
-    }
+void MasterController::cheatUsurpMaster() {
+    host_.notify("CHEAT: вы уже MASTER", false);
 }
 
 std::optional<SessionView> MasterController::view() const {

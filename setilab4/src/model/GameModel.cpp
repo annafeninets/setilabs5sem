@@ -173,6 +173,23 @@ bool GameModel::advanceOrder() {
     return true;
 }
 
+int GameModel::forceAddFood(int count) {
+    std::vector<char> occupied(std::size_t(field_.cellCount()), 0);
+    for (const auto& [id, sn] : snakes_)
+        for (const Point& c : sn.cells()) occupied[std::size_t(field_.index(c))] = 1;
+    for (const Point& f : foods_) occupied[std::size_t(field_.index(f))] = 1;
+    std::vector<int> empty;
+    for (int i = 0; i < field_.cellCount(); ++i)
+        if (!occupied[std::size_t(i)]) empty.push_back(i);
+    rng_->shuffle(empty);
+    int added = 0;
+    for (int i = 0; i < int(empty.size()) && added < count; ++i) {
+        foods_.insert(field_.fromIndex(empty[std::size_t(i)]));
+        ++added;
+    }
+    return added;
+}
+
 void GameModel::replenishFood() {
     int need = targetFood() - int(foods_.size());
     if (need <= 0) return;
@@ -220,11 +237,11 @@ std::vector<std::int32_t> GameModel::step() {
         std::set<std::int32_t> victims;
         bool dies = false;
         for (const Occupant& o : at) {
-            if (o.id == id) { if (!o.head) dies = true; }
-            else { dies = true; victims.insert(o.id); }
+            if (o.id == id) { if (!o.head) dies = true; }   // своё тело — препятствие
+            else { dies = true; victims.insert(o.id); }       // любая чужая клетка, включая голову
         }
         if (dies) dead.insert(id);
-        for (std::int32_t v : victims) scoreDelta.emplace_back(v, 1);
+        for (std::int32_t v : victims) scoreDelta.emplace_back(v, 1);  // владелец «пострадавшей» змейки +1
     }
     for (const auto& [id, d] : scoreDelta) addScore(id, d);
 
