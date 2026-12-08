@@ -19,6 +19,7 @@ constexpr size_t kLogBufSize = 512;
 constexpr auto kFailTimeout = std::chrono::seconds(10);
 constexpr auto kHandshakeTimeout = std::chrono::seconds(10);
 constexpr auto kConnectTimeout = std::chrono::seconds(10);
+constexpr auto kDnsTimeout = std::chrono::seconds(8);
 using Clock = std::chrono::steady_clock;
 
 std::string printable(const std::string& text) {
@@ -121,10 +122,16 @@ void Session::remoteWriteBroken() {
 void Session::onClientEvent(uint32_t ev) {
     if (closed_) return;
     if (ev & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
-        readClient();
-        if (closed_) return;
+        for (;;) {
+            if (state_ == State::Failing || clientEof_ || remoteWrShut_ || c2r_.space() == 0) break;
+            size_t before = c2r_.space();
+            readClient();
+            if (closed_) return;
+            if (c2r_.space() == before) break;
+        }
         if ((ev & (EPOLLHUP | EPOLLERR)) && !clientEof_) {
-            clientHup_ = true;
+            if (c2r_.space() > 0) clientEof_ = true;
+            else clientHup_ = true;
         }
     }
     progress();
@@ -134,10 +141,16 @@ void Session::onRemoteEvent(uint32_t ev) {
     if (closed_) return;
     if (state_ == State::Connecting) return onConnectResult();
     if (ev & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
-        readRemote();
-        if (closed_) return;
+        for (;;) {
+            if (state_ != State::Relay || remoteEof_ || clientWrShut_ || r2c_.space() == 0) break;
+            size_t before = r2c_.space();
+            readRemote();
+            if (closed_) return;
+            if (r2c_.space() == before) break;
+        }
         if ((ev & (EPOLLHUP | EPOLLERR)) && !remoteEof_) {
-            remoteHup_ = true;
+            if (r2c_.space() > 0) remoteEof_ = true;
+            else remoteHup_ = true;
         }
     }
     progress();
@@ -205,8 +218,8 @@ void Session::parseHandshake() {
         c2r_.consume(g.consumed);
         bool authConfigured = !credentials_.empty();
         uint8_t method = socks5::kAuthNoAcceptable;
-        if (authConfigured && g.passwordOffered) {
-            method = socks5::kAuthPassword;
+        if (authConfigured) {
+            if (g.passwordOffered) method = socks5::kAuthPassword;
         } else if (g.noAuthOffered) {
             method = socks5::kAuthNone;
         }
@@ -285,6 +298,7 @@ void Session::startResolve() {
     if (!sent) return fail(socks5::kRepHostUnreachable, "cannot start resolving " + host_);
     dnsPending_ = true;
     state_ = State::Resolving;
+    stateDeadline_ = Clock::now() + kDnsTimeout;
 }
 
 void Session::onResolved(std::vector<in_addr> addrs) {
@@ -389,6 +403,18 @@ void Session::progress() {
         flush(remote_.get(), c2r_, false);
         if (closed_) return;
     }
+    if (clientHup_ && !clientEof_ && c2r_.space() > 0) {
+        readClient();
+        if (closed_) return;
+        if (clientHup_ && !clientEof_) clientEof_ = true;
+        clientHup_ = false;
+    }
+    if (remoteHup_ && !remoteEof_ && r2c_.space() > 0) {
+        readRemote();
+        if (closed_) return;
+        if (remoteHup_ && !remoteEof_) remoteEof_ = true;
+        remoteHup_ = false;
+    }
 
     if (state_ == State::Failing) {
         if (r2c_.empty()) close();
@@ -445,6 +471,17 @@ void Session::updateInterest() {
     }
     if (!r2c_.empty()) cm |= EPOLLOUT;
 
+    if (clientHup_ && !clientEof_ && c2r_.space() == 0 && r2c_.empty()) {
+        clientEof_ = true;
+        clientHup_ = false;
+        cm &= ~static_cast<uint32_t>(EPOLLIN);
+    }
+    if (remoteHup_ && !remoteEof_ && r2c_.space() == 0 && c2r_.empty()) {
+        remoteEof_ = true;
+        remoteHup_ = false;
+        rm &= ~static_cast<uint32_t>(EPOLLIN);
+    }
+
     bool ok = clientWatch_.set(client_.get(), cm);
     if (ok && remote_.valid()) ok = remoteWatch_.set(remote_.get(), rm);
     if (!ok) {
@@ -474,8 +511,9 @@ void Session::onTimeout() {
     if (state_ == State::Connecting) {
         closeRemote();
         fail(socks5::kRepHostUnreachable, "connection attempt timed out for " + target_);
-    } else if (state_ == State::Greeting || state_ == State::Auth || state_ == State::Request ||
-               state_ == State::Resolving) {
-        fail(socks5::kRepGeneralFailure, "timed out during SOCKS handshake or DNS resolution");
+    } else if (state_ == State::Resolving) {
+        fail(socks5::kRepHostUnreachable, "DNS resolution timed out for " + host_);
+    } else if (state_ == State::Greeting || state_ == State::Auth || state_ == State::Request) {
+        fail(socks5::kRepGeneralFailure, "timed out during SOCKS handshake");
     }
 }

@@ -44,6 +44,7 @@ Server::Server(uint16_t port, const sockaddr_in& dnsServer, CredentialStore cred
 }
 
 void Server::run() {
+    int nextSessionMs = -1;
     for (;;) {
         if (acceptPaused_ && Clock::now() >= acceptResumeAt_) resumeAccept();
         int timeout = dns_.processTimeouts();
@@ -51,17 +52,26 @@ void Server::run() {
             int wait = msUntilAcceptResume();
             if (timeout < 0 || wait < timeout) timeout = wait;
         }
-        // Session deadlines are checked in one pass after poll; cap idle sleep
-        // to keep handshake/connect timeout handling responsive.
-        constexpr int kSessionTimerResolutionMs = 250;
-        if (timeout < 0 || timeout > kSessionTimerResolutionMs) timeout = kSessionTimerResolutionMs;
+        if (nextSessionMs >= 0 && (timeout < 0 || nextSessionMs < timeout)) timeout = nextSessionMs;
         epoll_.poll(timeout);
-        std::vector<Session*> timedOut;
-        for (auto& entry : sessions_) {
-            if (entry.first->timeoutMs() == 0) timedOut.push_back(entry.first);
-        }
-        for (Session* s : timedOut) {
-            if (!s->closed()) s->onTimeout();
+
+        nextSessionMs = -1;
+        if (!sessions_.empty()) {
+            std::vector<Session*> timedOut;
+            for (auto& entry : sessions_) {
+                int w = entry.first->timeoutMs();
+                if (w == 0) timedOut.push_back(entry.first);
+                else if (w > 0 && (nextSessionMs < 0 || w < nextSessionMs)) nextSessionMs = w;
+            }
+            for (Session* s : timedOut) {
+                if (!s->closed()) s->onTimeout();
+            }
+            nextSessionMs = -1;
+            for (auto& entry : sessions_) {
+                if (entry.first->closed()) continue;
+                int w = entry.first->timeoutMs();
+                if (w >= 0 && (nextSessionMs < 0 || w < nextSessionMs)) nextSessionMs = w;
+            }
         }
         graveyard_.clear();
     }

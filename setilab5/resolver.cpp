@@ -123,9 +123,11 @@ int DnsResolver::processTimeouts() {
         deadlines_.pop_front();
         Request& req = it->second;
         if (req.attempts < kMaxAttempts) {
-            ++req.attempts;
-            transmit(req);
-            logger_.print("resolve %s: no answer, attempt %d of %d", req.host.c_str(), req.attempts, kMaxAttempts);
+            if (transmit(req)) {
+                ++req.attempts;
+                logger_.print("resolve %s: no answer, attempt %d of %d", req.host.c_str(), req.attempts,
+                              kMaxAttempts);
+            }
             req.deadline = Clock::now() + kAttemptTimeout;
             deadlines_.emplace_back(req.deadline, id);
             continue;
