@@ -134,6 +134,7 @@ std::optional<ModelSnapshot> StateMapper::fromDto(const proto::GameStateDto& dto
     }
     if (masters != 1) return fail("в игре должен быть ровно один MASTER");
     if (deputies > 1) return fail("в игре не более одного DEPUTY");
+    if (int(dto.players.size()) >= 2 && deputies != 1) return fail("при двух и более участниках нужен ровно один DEPUTY");
     if (dto.nextPlayerId <= maxId) return fail("next_player_id не выше выданных id");
 
     Field field(config.width, config.height);

@@ -127,17 +127,19 @@ void MasterController::handleJoin(const Endpoint& from, const GameMessage& m) {
 
 void MasterController::handleSteer(const Participant& p, const GameMessage& m) {
     std::int64_t& last = lastSteerSeq_[p.id];
-    const bool fresh = m.msgSeq > last;
-    if (fresh) {
-        last = m.msgSeq;
-        if (p.status == PlayerStatus::Playing) model_.steer(p.id, m.as<SteerMsg>().direction);
+    if (m.msgSeq > last) {
+        if (p.status == PlayerStatus::Playing) {
+            if (model_.steer(p.id, m.as<SteerMsg>().direction)) last = m.msgSeq;
+        } else {
+            last = m.msgSeq;
+        }
     }
-    s_.messenger.ack(Endpoint(p.endpoint), m.msgSeq, p.id);  // устаревшая команда подтверждается без применения
+    s_.messenger.ack(Endpoint(p.endpoint), m.msgSeq, p.id);
 }
 
 void MasterController::handleStatusChange(const Participant& p, const Endpoint& from, const GameMessage& m) {
     std::int64_t& last = lastStatusSeq_[p.id];
-    if (m.msgSeq < last) {
+    if (m.msgSeq <= last) {
         s_.messenger.ack(from, m.msgSeq, p.id);
         return;
     }
@@ -175,6 +177,7 @@ void MasterController::removeMember(std::int32_t id) {
     const Endpoint ep = p->endpoint;
     model_.removeParticipant(id);
     lastSteerSeq_.erase(id);
+    lastStatusSeq_.erase(id);
     s_.messenger.unwatch(ep);
     if (deputyNotice_ == id) deputyNotice_.reset();
     ensureDeputy();

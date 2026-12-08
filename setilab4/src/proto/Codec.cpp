@@ -297,7 +297,12 @@ std::optional<GameMessage> Codec::decode(std::string_view datagram) {
     GameMessage m;
     bool hasSeq = false, hasVersion = false, hasBody = false;
     while (r.next(f)) {
-        auto setBody = [&](MessageBody b) { m.body = std::move(b); hasBody = true; };
+        auto setBody = [&](MessageBody b) -> bool {
+            if (hasBody) return false;
+            m.body = std::move(b);
+            hasBody = true;
+            return true;
+        };
         switch (f.number) {
             case 1: if (f.type != wire::kVarint) return std::nullopt; m.msgSeq = static_cast<std::int64_t>(f.varint); hasSeq = true; break;
             case 10: if (f.type != wire::kVarint) return std::nullopt; m.senderId = asInt32(f); break;
@@ -308,10 +313,10 @@ std::optional<GameMessage> Codec::decode(std::string_view datagram) {
                 hasVersion = true;
                 break;
             case 17: { std::string s; if (!readString(f, s)) return std::nullopt; m.gameName = s; break; }
-            case 2: if (f.type != wire::kLengthDelimited) return std::nullopt; setBody(PingMsg{}); break;
-            case 4: if (f.type != wire::kLengthDelimited) return std::nullopt; setBody(AckMsg{}); break;
-            case 12: if (f.type != wire::kLengthDelimited) return std::nullopt; setBody(DiscoverMsg{}); break;
-            case 16: if (f.type != wire::kLengthDelimited) return std::nullopt; setBody(LeaveMsg{}); break;
+            case 2: if (f.type != wire::kLengthDelimited) return std::nullopt; if (!setBody(PingMsg{})) return std::nullopt; break;
+            case 4: if (f.type != wire::kLengthDelimited) return std::nullopt; if (!setBody(AckMsg{})) return std::nullopt; break;
+            case 12: if (f.type != wire::kLengthDelimited) return std::nullopt; if (!setBody(DiscoverMsg{})) return std::nullopt; break;
+            case 16: if (f.type != wire::kLengthDelimited) return std::nullopt; if (!setBody(LeaveMsg{})) return std::nullopt; break;
             case 3: {
                 if (f.type != wire::kLengthDelimited) return std::nullopt;
                 Reader pr(f.bytes);
@@ -320,7 +325,7 @@ std::optional<GameMessage> Codec::decode(std::string_view datagram) {
                 bool has = false;
                 while (pr.next(pf)) if (pf.number == 1) { if (pf.type != wire::kVarint || !toEnumDir(pf.varint, s.direction)) return std::nullopt; has = true; }
                 if (!pr.ok() || !has) return std::nullopt;
-                setBody(s);
+                if (!setBody(s)) return std::nullopt;
                 break;
             }
             case 5: {
@@ -331,7 +336,7 @@ std::optional<GameMessage> Codec::decode(std::string_view datagram) {
                 bool has = false;
                 while (pr.next(pf)) if (pf.number == 1) { if (pf.type != wire::kLengthDelimited || !decodeState(pf.bytes, s.state)) return std::nullopt; has = true; }
                 if (!pr.ok() || !has) return std::nullopt;
-                setBody(std::move(s));
+                if (!setBody(std::move(s))) return std::nullopt;
                 break;
             }
             case 6: {
@@ -345,7 +350,7 @@ std::optional<GameMessage> Codec::decode(std::string_view datagram) {
                     a.games.push_back(std::move(g));
                 }
                 if (!pr.ok()) return std::nullopt;
-                setBody(std::move(a));
+                if (!setBody(std::move(a))) return std::nullopt;
                 break;
             }
             case 7: {
@@ -361,7 +366,7 @@ std::optional<GameMessage> Codec::decode(std::string_view datagram) {
                     else if (pf.number == 6) { if (pf.type != wire::kVarint || !toEnumStatus(pf.varint, j.requestedStatus)) return std::nullopt; hasStatus = true; }
                 }
                 if (!pr.ok() || !hasName || !hasGame || !hasStatus) return std::nullopt;
-                setBody(std::move(j));
+                if (!setBody(std::move(j))) return std::nullopt;
                 break;
             }
             case 8: {
@@ -375,7 +380,7 @@ std::optional<GameMessage> Codec::decode(std::string_view datagram) {
                     else if (pf.number == 2) { if (pf.type != wire::kVarint) return std::nullopt; e.requestSeq = static_cast<std::int64_t>(pf.varint); hasSeqRef = true; }
                 }
                 if (!pr.ok() || !hasText || !hasSeqRef) return std::nullopt;
-                setBody(std::move(e));
+                if (!setBody(std::move(e))) return std::nullopt;
                 break;
             }
             case 9: {
@@ -391,7 +396,7 @@ std::optional<GameMessage> Codec::decode(std::string_view datagram) {
                     else if (pf.number == 3) { if (pf.type != wire::kVarint) return std::nullopt; n.stateOrder = asInt32(pf); hasOrder = true; }
                 }
                 if (!pr.ok() || !hasOrder || (!n.senderRole && !n.receiverRole)) return std::nullopt;
-                setBody(n);
+                if (!setBody(n)) return std::nullopt;
                 break;
             }
             case 15: {
@@ -402,7 +407,7 @@ std::optional<GameMessage> Codec::decode(std::string_view datagram) {
                 bool has = false;
                 while (pr.next(pf)) if (pf.number == 1) { if (pf.type != wire::kVarint || !toEnumStatus(pf.varint, p.status)) return std::nullopt; has = true; }
                 if (!pr.ok() || !has) return std::nullopt;
-                setBody(p);
+                if (!setBody(p)) return std::nullopt;
                 break;
             }
             default: break;

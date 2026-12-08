@@ -59,14 +59,20 @@ void ReplicaController::handleState(const GameMessage& m) {
     }
     std::string why;
     auto snap = StateMapper::fromDto(st, gameName_, config_, masterEp_, &why);
-    if (!snap) return;
+    if (!snap) {
+        s_.messenger.ack(masterEp_, m.msgSeq, masterId_);
+        return;
+    }
     const Participant* master = nullptr;
     const Participant* me = nullptr;
     for (const auto& p : snap->participants) {
         if (p.role == NodeRole::Master) master = &p;
         if (p.id == selfId_) me = &p;
     }
-    if (!master || master->id != masterId_) return;
+    if (!master || master->id != masterId_) {
+        s_.messenger.ack(masterEp_, m.msgSeq, masterId_);
+        return;
+    }
     s_.messenger.ack(masterEp_, m.msgSeq, masterId_);
     if (!me) {
         host_.finish("Ведущий исключил вас из игры (потеряна связь)", true);
@@ -127,7 +133,6 @@ void ReplicaController::switchMaster(const Endpoint& newEp, std::int32_t newId) 
     s_.messenger.watch(newEp, newId);
     masterEp_ = newEp;
     masterId_ = newId;
-    lastOrder_ = -1;
     statusSeq_.reset();
 }
 
