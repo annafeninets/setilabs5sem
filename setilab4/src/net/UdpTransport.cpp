@@ -27,11 +27,13 @@ sockaddr_in toSockaddr(const Endpoint& ep) {
     a.sin_port = htons(ep.port);
     return a;
 }
-}
+}  // namespace
 
 UdpTransport::UdpTransport() {
     gameFd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (gameFd_ < 0) throw std::runtime_error(std::string("не удалось создать игровой сокет: ") + std::strerror(errno));
+    int one = 1;
+    setsockopt(gameFd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     sockaddr_in any{};
     any.sin_family = AF_INET;
     any.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -42,19 +44,17 @@ UdpTransport::UdpTransport() {
     getsockname(gameFd_, reinterpret_cast<sockaddr*>(&any), &len);
     localPort_ = ntohs(any.sin_port);
     setNonBlocking(gameFd_);
-    unsigned char loop = 1, ttl = 1;
+    unsigned char loop = 1;
+    unsigned char ttl = 2;
     setsockopt(gameFd_, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof loop);
     setsockopt(gameFd_, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
 
     mcastFd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (mcastFd_ >= 0) {
-        int one = 1;
         setsockopt(mcastFd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
 #ifdef SO_REUSEPORT
         setsockopt(mcastFd_, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
 #endif
-        int zero = 0;
-        setsockopt(mcastFd_, IPPROTO_IP, IP_MULTICAST_ALL, &zero, sizeof zero);
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -79,17 +79,26 @@ void UdpTransport::refreshInterfaces() {
     auto ifaces = listLocalInterfaces();
     for (const auto& i : ifaces) {
         locals.insert(i.ip);
-        if (i.multicast) sendable.insert(i.ip);
+        if (i.multicast && !i.loopback) sendable.insert(i.ip);
     }
     localAddresses_ = std::move(locals);
     sendInterfaces_ = sendable;
+
     if (mcastFd_ < 0) return;
+
     ip_mreq mreq{};
     inet_pton(AF_INET, kMulticastGroup, &mreq.imr_multiaddr);
-    for (std::uint32_t ip : sendable) {
+
+    if (!joinedInterfaces_.count(0)) {
+        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+        if (setsockopt(mcastFd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof mreq) == 0)
+            joinedInterfaces_.insert(0);
+    }
+    for (std::uint32_t ip : sendInterfaces_) {
         if (joinedInterfaces_.count(ip)) continue;
         mreq.imr_interface.s_addr = htonl(ip);
-        if (setsockopt(mcastFd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof mreq) == 0) joinedInterfaces_.insert(ip);
+        if (setsockopt(mcastFd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof mreq) == 0)
+            joinedInterfaces_.insert(ip);
     }
 }
 
@@ -103,6 +112,11 @@ void UdpTransport::sendMulticast(const std::string& datagram) {
     group.sin_family = AF_INET;
     inet_pton(AF_INET, kMulticastGroup, &group.sin_addr);
     group.sin_port = htons(kMulticastPort);
+
+    if (sendInterfaces_.empty()) {
+        ::sendto(gameFd_, datagram.data(), datagram.size(), 0, reinterpret_cast<sockaddr*>(&group), sizeof group);
+        return;
+    }
     for (std::uint32_t ip : sendInterfaces_) {
         in_addr ifa{};
         ifa.s_addr = htonl(ip);
@@ -117,7 +131,6 @@ bool UdpTransport::isSelf(const Endpoint& ep) const {
 }
 
 Endpoint UdpTransport::localEndpoint() const {
-    // предпочитаем не-loopback адрес; иначе любой локальный; иначе 127.0.0.1
     std::uint32_t chosen = 0;
     for (std::uint32_t ip : localAddresses_) {
         if ((ip >> 24) == 127) continue;
@@ -125,10 +138,9 @@ Endpoint UdpTransport::localEndpoint() const {
         break;
     }
     if (chosen == 0 && !localAddresses_.empty()) chosen = *localAddresses_.begin();
-    if (chosen == 0) chosen = 0x7F000001u;  // 127.0.0.1
+    if (chosen == 0) chosen = 0x7F000001u;
     return Endpoint{chosen, localPort_};
 }
-
 
 void UdpTransport::receiveAll(bool multicastSocket, std::vector<Received>& out) {
     int fd = multicastSocket ? mcastFd_ : gameFd_;
