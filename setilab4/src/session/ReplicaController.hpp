@@ -16,6 +16,8 @@ namespace snakes {
         void steer(Direction d) override;
         void requestStatus(PlayerStatus s) override;
         void leave() override;
+        void cheatForceStep() override;
+        void cheatForceFood() override;
         void cheatUsurpMaster() override;
         std::optional<SessionView> view() const override;
         std::string describe() const override { return role_ == NodeRole::Deputy ? "DEPUTY" : "NORMAL"; }

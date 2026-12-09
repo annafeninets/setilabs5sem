@@ -283,8 +283,6 @@ void MasterController::requestStatus(PlayerStatus st) {
 }
 
 void MasterController::toggleRobotInvite() {
-    // Каждое нажатие R — один unicast AnnouncementMsg на сервер курса.
-    // Сервер отвечает JoinMsg робота; можно жать повторно до лимита 6 участников.
     if (!model_.hasFreeParticipantSlot()) {
         host_.notify("Нет свободных мест (максимум 6 участников)", true);
         return;
