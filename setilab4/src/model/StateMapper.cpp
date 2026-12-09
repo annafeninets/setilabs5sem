@@ -107,7 +107,8 @@ std::optional<ModelSnapshot> StateMapper::fromDto(const proto::GameStateDto& dto
     for (const auto& p : dto.players) {
         if (p.id <= 0 || p.id == std::numeric_limits<std::int32_t>::max()) return fail("некорректный id игрока");
         if (!ids.insert(p.id).second) return fail("повторяющийся id игрока");
-        if (p.name.empty() || p.name.size() > kMaxPlayerNameBytes) return fail("некорректное имя игрока");
+        if (p.name.empty() || p.name.size() > kMaxPlayerNameBytes || !isValidUtf8(p.name))
+            return fail("некорректное имя игрока");
         if (p.score < 0) return fail("отрицательные очки");
         Participant part;
         part.id = p.id;
@@ -175,8 +176,9 @@ bool StateMapper::validAnnouncement(const proto::GameAnnouncementDto& a) {
     if (a.gameName.empty() || a.gameName.size() > kMaxGameNameBytes) return false;
     if (!a.config.validate()) return false;
     if (int(a.players.size()) > kMaxParticipants) return false;
+    if (!isValidUtf8(a.gameName)) return false;
     for (const auto& p : a.players)
-        if (p.name.empty() || p.name.size() > kMaxPlayerNameBytes) return false;
+        if (p.name.empty() || p.name.size() > kMaxPlayerNameBytes || !isValidUtf8(p.name)) return false;
     return true;
 }
 

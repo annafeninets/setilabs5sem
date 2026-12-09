@@ -89,6 +89,16 @@ void UdpTransport::refreshInterfaces() {
     ip_mreq mreq{};
     inet_pton(AF_INET, kMulticastGroup, &mreq.imr_multiaddr);
 
+    for (auto it = joinedInterfaces_.begin(); it != joinedInterfaces_.end();) {
+        if (*it == 0 || sendInterfaces_.count(*it)) {
+            ++it;
+            continue;
+        }
+        mreq.imr_interface.s_addr = htonl(*it);
+        setsockopt(mcastFd_, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof mreq);
+        it = joinedInterfaces_.erase(it);
+    }
+
     if (!joinedInterfaces_.count(0)) {
         mreq.imr_interface.s_addr = htonl(INADDR_ANY);
         if (setsockopt(mcastFd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof mreq) == 0)

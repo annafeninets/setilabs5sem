@@ -120,11 +120,12 @@ void JoiningController::onTick() {
         if (!recoveryStart_) recoveryStart_ = now;
         for (const GameInfo& g : s_.catalog.findByName(t_.gameName)) {
             if (g.master == t_.master) continue;
-            s_.messenger.retarget(t_.master, g.master, std::nullopt);  // тот же Join, тот же номер
+            s_.messenger.unwatch(t_.master);
             t_.master = g.master;
             t_.config = g.config;
             attemptStart_ = lastHeard_ = now;
             recoveryStart_.reset();
+            sendJoin();
             return;
         }
         if (now - *recoveryStart_ >= Millis(timing::kMasterRecoveryMs)) fail("Ведущий недоступен, новая игра с таким именем не найдена");

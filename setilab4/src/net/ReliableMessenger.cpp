@@ -70,7 +70,7 @@ std::int64_t ReliableMessenger::sendRequest(const Endpoint& to, std::optional<st
                 break;
             }
         }
-        if (queue.size() >= params_.maxPendingPerPeer) return m.msgSeq;  // нечего вытеснять: сообщение пропускаем
+        if (queue.size() >= params_.maxPendingPerPeer) queue.erase(queue.begin());
     }
     while (!queue.empty() && queue.begin()->first <= m.msgSeq - std::int64_t(params_.dedupWindow))
         queue.erase(queue.begin());
@@ -122,10 +122,13 @@ bool ReliableMessenger::commit(const Endpoint& from, std::int64_t seq, std::stri
     }
     Window& w = it->second;
     w.replies[seq] = std::move(reply);
-    if (seq > w.high) {
+    const bool advance =
+        seq > w.high && (w.high < 0 || seq <= w.high + std::int64_t(params_.dedupWindow));
+    if (advance) {
         w.high = seq;
         const std::int64_t low = w.high - std::int64_t(params_.dedupWindow) + 1;
-        for (auto r = w.replies.begin(); r != w.replies.end();) r = (r->first < low) ? w.replies.erase(r) : std::next(r);
+        for (auto r = w.replies.begin(); r != w.replies.end();)
+            r = (r->first < low) ? w.replies.erase(r) : std::next(r);
     }
     return true;
 }
@@ -214,7 +217,7 @@ void ReliableMessenger::retarget(const Endpoint& from, const Endpoint& to, std::
         p.bytes = encodeChecked(p.msg);
         p.lastSent = clock_.now();
         transmit(to, p.bytes);
-        dest.emplace(seq, std::move(p));
+        dest[seq] = std::move(p);
     }
 }
 

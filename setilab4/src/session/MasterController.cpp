@@ -256,7 +256,7 @@ void MasterController::onTick() {
     }
     const Millis delay(model_.config().stateDelayMs);
     int guard = 0;
-    while (now >= nextTick_ && guard++ < 4) {
+    while (now >= nextTick_ && guard++ < 16) {
         doStep();
         nextTick_ += delay;
     }

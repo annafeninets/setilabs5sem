@@ -85,6 +85,7 @@ void ReplicaController::handleState(const GameMessage& m) {
     if (statusSeq_ && !s_.messenger.hasPending(masterEp_, *statusSeq_)) {
         statusSeq_.reset();
         statusPending_ = false;
+        statusDeadline_.reset();
     }
 }
 
@@ -107,6 +108,7 @@ void ReplicaController::handleError(const GameMessage& m) {
     if (statusSeq_ && e.requestSeq == *statusSeq_) {
         statusSeq_.reset();
         statusPending_ = false;
+        statusDeadline_.reset();
     }
     host_.notify(e.message, true);
 }
@@ -134,6 +136,8 @@ void ReplicaController::switchMaster(const Endpoint& newEp, std::int32_t newId) 
     masterEp_ = newEp;
     masterId_ = newId;
     statusSeq_.reset();
+    statusPending_ = false;
+    statusDeadline_.reset();
 }
 
 void ReplicaController::promote(MasterInit::Origin origin, std::optional<std::int32_t> firstOrder) {
@@ -173,6 +177,11 @@ void ReplicaController::onTick() {
         host_.finish("Вы вышли из игры", false);
         return;
     }
+    if (statusPending_ && statusDeadline_ && now >= *statusDeadline_) {
+        statusPending_ = false;
+        statusSeq_.reset();
+        statusDeadline_.reset();
+    }
     for (const Endpoint& lost : s_.messenger.lostPeers()) {
         if (lost == masterEp_) { masterLost(); return; }
     }
@@ -189,6 +198,7 @@ void ReplicaController::requestStatus(PlayerStatus st) {
     if (leaving_) return;
     statusPending_ = true;
     statusSeq_ = s_.messenger.sendRequest(masterEp_, masterId_, PlayerStatusChangeMsg{st});
+    statusDeadline_ = s_.clock.now() + Millis(timing::kPeerTimeoutMs);
 }
 
 void ReplicaController::leave() {

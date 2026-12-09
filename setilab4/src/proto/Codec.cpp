@@ -284,8 +284,10 @@ std::string Codec::encode(const GameMessage& m) {
     if (v.field >= 2 && v.field <= 9) w.message(v.field, v.payload);
     if (m.senderId) w.int32(10, *m.senderId);
     if (m.receiverId) w.int32(11, *m.receiverId);
-    if (v.field > 9) w.message(v.field, v.payload);  // 12, 15, 16
+    if (v.field == 12) w.message(12, v.payload);
     w.uint32(13, static_cast<std::uint32_t>(kProtocolVersion));
+    if (v.field == 15) w.message(15, v.payload);
+    if (v.field == 16) w.message(16, v.payload);
     if (m.gameName) w.string(17, *m.gameName);
     return w.take();
 }
