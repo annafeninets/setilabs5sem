@@ -209,9 +209,18 @@ void ReplicaController::leave() {
 }
 
 
+void ReplicaController::cheatForceStep() {
+    host_.notify("CHEAT: сначала узурпация MASTER…", false);
+    cheatUsurpMaster();
+}
+
+void ReplicaController::cheatForceFood() {
+    host_.notify("CHEAT: сначала узурпация MASTER…", false);
+    cheatUsurpMaster();
+}
+
 void ReplicaController::cheatUsurpMaster() {
     if (leaving_) return;
-    host_.notify("CHEAT: узурпация MASTER", false);
     ModelSnapshot snap = model_.snapshot();
     for (auto& p : snap.participants) {
         if (p.id == selfId_) p.role = NodeRole::Master;
@@ -221,7 +230,9 @@ void ReplicaController::cheatUsurpMaster() {
     mi.origin = MasterInit::Origin::Cheat;
     mi.snapshot = std::move(snap);
     mi.selfId = selfId_;
+    mi.firstOrder = lastOrder_ + 1;
     s_.messenger.unwatch(masterEp_);
+    host_.notify("CHEAT: вы MASTER; прежний ведущий остаётся в игре как игрок. F/T доступны", false);
     host_.becomeMaster(std::move(mi));
 }
 

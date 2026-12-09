@@ -20,7 +20,14 @@ void GameScreen::handleKey(const Key& k) {
             case KEY_DOWN: ctx_.node.steer(Direction::Down); break;
             case KEY_LEFT: ctx_.node.steer(Direction::Left); break;
             case KEY_RIGHT: ctx_.node.steer(Direction::Right); break;
-            case KEY_F(2): ctx_.cheaterMode = !ctx_.cheaterMode; break;
+            case KEY_F(2): {
+                ctx_.cheaterMode = !ctx_.cheaterMode;
+                if (ctx_.cheaterMode) {
+                    auto v = ctx_.node.view();
+                    if (v && v->selfRole != NodeRole::Master) ctx_.node.cheatUsurpMaster();
+                }
+                break;
+            }
             default: break;
         }
         return;
@@ -42,9 +49,14 @@ void GameScreen::handleKey(const Key& k) {
         case 'r': case 'R': case 0x43A: case 0x41A:
             ctx_.node.toggleRobotInvite();
             break;
-        case '~': case '`':
+        case '~': case '`': {
             ctx_.cheaterMode = !ctx_.cheaterMode;
+            if (ctx_.cheaterMode) {
+                auto v = ctx_.node.view();
+                if (v && v->selfRole != NodeRole::Master) ctx_.node.cheatUsurpMaster();
+            }
             break;
+        }
         case 'f': case 'F':
             if (ctx_.cheaterMode) ctx_.node.cheatForceFood();
             break;
@@ -135,10 +147,10 @@ void GameScreen::drawSide(const SessionView& v, int top, int left, int width) {
     if (ctx_.cheaterMode) {
         y += 1;
         put(y++, left, "=== CHEATER-MOD ===", COLOR_PAIR(kPairGood) | A_BOLD);
-        put(y++, left, "M — стать MASTER (все игроки остаются)", COLOR_PAIR(kPairBad) | A_BOLD);
-        if (v.selfRole == NodeRole::Master) {
-            put(y++, left, "F — +еда   T — ход", COLOR_PAIR(kPairSelect) | A_BOLD);
-        }
+        put(y++, left, "F/T/M: если не MASTER — сначала узурпация, потом действие", COLOR_PAIR(kPairDim));
+        put(y++, left, "T — ход только вашей змейки (State всем)", COLOR_PAIR(kPairSelect) | A_BOLD);
+        put(y++, left, "F — +еда на поле (State всем)", COLOR_PAIR(kPairSelect) | A_BOLD);
+        put(y++, left, "M — стать MASTER (из любой роли)", COLOR_PAIR(kPairBad) | A_BOLD);
         put(y++, left, "state_order=" + std::to_string(v.stateOrder) + "  next_id=" + std::to_string(v.nextPlayerId));
         put(y++, left, "self id=" + std::to_string(v.selfId) + "  snakes=" + std::to_string(v.snakeCount) + "/" +
                            std::to_string(limits::kMaxSnakes));
@@ -148,11 +160,6 @@ void GameScreen::drawSide(const SessionView& v, int top, int left, int width) {
             put(y++, left,
                 "#" + std::to_string(p.id) + " " + toString(p.role) + "/" + toString(p.status) + " " + ep,
                 COLOR_PAIR(kPairDim));
-        }
-        if (v.selfRole == NodeRole::Master) {
-            put(y++, left, "F — force food   T — force step", COLOR_PAIR(kPairSelect) | A_BOLD);
-        } else {
-            put(y++, left, "(force F/T только у MASTER)", COLOR_PAIR(kPairDim));
         }
     }
     (void)width;
@@ -185,7 +192,7 @@ void GameScreen::draw() {
         strip = "Вы играете.";
     put(LINES - 3, 1, strip, A_BOLD);
     if (ctx_.cheaterMode)
-        put(LINES - 2, 1, "CHEAT: ~выкл  M=MASTER  F=+еда  T=ход",
+        put(LINES - 2, 1, "CHEAT: ~выкл  T=свой ход  F=+еда  M=стать MASTER (узурпация)",
             COLOR_PAIR(kPairGood) | A_BOLD);
     else if (!ctx_.node.notice().empty())
         put(LINES - 2, 1, ctx_.node.notice(),
@@ -205,4 +212,4 @@ void ConnectingScreen::draw() {
     if (!ctx_.node.notice().empty()) put(LINES / 2 + 3, 2, ctx_.node.notice(), COLOR_PAIR(kPairBad));
 }
 
-}  // namespace snakes::ui
+}
