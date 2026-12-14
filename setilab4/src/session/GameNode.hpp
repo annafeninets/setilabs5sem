@@ -38,6 +38,8 @@ public:
     bool inSession() const { return controller_ != nullptr; }
     bool connecting() const { return controller_ && controller_->connecting(); }
     std::optional<SessionView> view() const;
+    int pathMtu() const { return transport_.pathMtu(); }
+    std::size_t maxPacketBytes() const { return transport_.maxDatagramBytes(); }
     std::string roleName() const { return controller_ ? controller_->describe() : "-"; }
     const std::string& notice() const { return notice_; }
     bool noticeIsError() const { return noticeError_; }

@@ -20,14 +20,7 @@ void GameScreen::handleKey(const Key& k) {
             case KEY_DOWN: ctx_.node.steer(Direction::Down); break;
             case KEY_LEFT: ctx_.node.steer(Direction::Left); break;
             case KEY_RIGHT: ctx_.node.steer(Direction::Right); break;
-            case KEY_F(2): {
-                ctx_.cheaterMode = !ctx_.cheaterMode;
-                if (ctx_.cheaterMode) {
-                    auto v = ctx_.node.view();
-                    if (v && v->selfRole != NodeRole::Master) ctx_.node.cheatUsurpMaster();
-                }
-                break;
-            }
+            case KEY_F(2): ctx_.cheaterMode = !ctx_.cheaterMode; break;
             default: break;
         }
         return;
@@ -49,14 +42,9 @@ void GameScreen::handleKey(const Key& k) {
         case 'r': case 'R': case 0x43A: case 0x41A:
             ctx_.node.toggleRobotInvite();
             break;
-        case '~': case '`': {
+        case '~': case '`':
             ctx_.cheaterMode = !ctx_.cheaterMode;
-            if (ctx_.cheaterMode) {
-                auto v = ctx_.node.view();
-                if (v && v->selfRole != NodeRole::Master) ctx_.node.cheatUsurpMaster();
-            }
             break;
-        }
         case 'f': case 'F':
             if (ctx_.cheaterMode) ctx_.node.cheatForceFood();
             break;
@@ -114,17 +102,22 @@ void GameScreen::drawBoard(const SessionView& v, int top, int left, int maxCols,
 }
 
 void GameScreen::drawSide(const SessionView& v, int top, int left, int width) {
-    put(top, left, "Участники · " + std::to_string(v.players.size()) + "/" + std::to_string(limits::kMaxParticipants),
+    put(top, left, "Участники · " + std::to_string(v.players.size()) + "/" + std::to_string(limits::kMaxParticipants)
+            + "  (по очкам)",
         A_BOLD);
-    put(top + 1, left, pad("Имя", 14) + pad("Очки", 7) + pad("Роль", 8) + "Статус", A_UNDERLINE);
+    put(top + 1, left, pad("", 2) + pad("Имя", 12) + pad("Очки", 7) + pad("Роль", 8) + "Статус", A_UNDERLINE);
     int y = top + 2;
     for (const auto& p : v.players) {
         if (y >= LINES - 4) break;
-        std::string line = pad(p.name, 14) + pad(std::to_string(p.score), 7) + pad(toString(p.role), 8) +
+        const std::string mark = p.isSelf ? "►" : " ";
+        std::string name = p.name;
+        if (p.isSelf) name += " «вы»";
+        std::string line = mark + " " + pad(name, 12) + pad(std::to_string(p.score), 7) + pad(toString(p.role), 8) +
                            toString(p.status);
-        int attr = p.isSelf ? A_BOLD : 0;
-        if (p.role == NodeRole::Master) attr |= COLOR_PAIR(kPairGood);
-        else if (p.role == NodeRole::Deputy) attr |= COLOR_PAIR(kPairSelect);
+        int attr = 0;
+        if (p.isSelf) attr = COLOR_PAIR(kPairSelect) | A_BOLD | A_REVERSE;
+        else if (p.role == NodeRole::Master) attr = COLOR_PAIR(kPairGood) | A_BOLD;
+        else if (p.role == NodeRole::Deputy) attr = COLOR_PAIR(kPairSelect);
         put(y++, left, line, attr);
     }
     y += 1;
@@ -132,6 +125,10 @@ void GameScreen::drawSide(const SessionView& v, int top, int left, int width) {
     put(y++, left,
         "Поле " + std::to_string(v.config.width) + "×" + std::to_string(v.config.height) + " · ход " +
             std::to_string(v.config.stateDelayMs) + " мс");
+    put(y++, left,
+        "MTU " + std::to_string(v.pathMtu) + " · макс. пакет " + std::to_string(v.maxPacketBytes) + " байт"
+            + (v.maxPacketBytes < kMaxDatagramBytes ? " ⚠ малый MTU" : ""),
+        v.maxPacketBytes < kMaxDatagramBytes ? (COLOR_PAIR(kPairBad) | A_BOLD) : COLOR_PAIR(kPairDim));
     y += 1;
     const bool playing = v.selfStatus == PlayerStatus::Playing;
     put(y++, left, "WASD/стрелки — управление", COLOR_PAIR(kPairDim));
@@ -147,10 +144,10 @@ void GameScreen::drawSide(const SessionView& v, int top, int left, int width) {
     if (ctx_.cheaterMode) {
         y += 1;
         put(y++, left, "=== CHEATER-MOD ===", COLOR_PAIR(kPairGood) | A_BOLD);
-        put(y++, left, "F/T/M: если не MASTER — сначала узурпация, потом действие", COLOR_PAIR(kPairDim));
-        put(y++, left, "T — ход только вашей змейки (State всем)", COLOR_PAIR(kPairSelect) | A_BOLD);
-        put(y++, left, "F — +еда на поле (State всем)", COLOR_PAIR(kPairSelect) | A_BOLD);
-        put(y++, left, "M — стать MASTER (из любой роли)", COLOR_PAIR(kPairBad) | A_BOLD);
+        put(y++, left, "M — стать MASTER (все игроки остаются)", COLOR_PAIR(kPairBad) | A_BOLD);
+        if (v.selfRole == NodeRole::Master) {
+            put(y++, left, "F — +еда   T — ход", COLOR_PAIR(kPairSelect) | A_BOLD);
+        }
         put(y++, left, "state_order=" + std::to_string(v.stateOrder) + "  next_id=" + std::to_string(v.nextPlayerId));
         put(y++, left, "self id=" + std::to_string(v.selfId) + "  snakes=" + std::to_string(v.snakeCount) + "/" +
                            std::to_string(limits::kMaxSnakes));
@@ -160,6 +157,11 @@ void GameScreen::drawSide(const SessionView& v, int top, int left, int width) {
             put(y++, left,
                 "#" + std::to_string(p.id) + " " + toString(p.role) + "/" + toString(p.status) + " " + ep,
                 COLOR_PAIR(kPairDim));
+        }
+        if (v.selfRole == NodeRole::Master) {
+            put(y++, left, "F — force food   T — force step", COLOR_PAIR(kPairSelect) | A_BOLD);
+        } else {
+            put(y++, left, "(force F/T только у MASTER)", COLOR_PAIR(kPairDim));
         }
     }
     (void)width;
@@ -192,7 +194,7 @@ void GameScreen::draw() {
         strip = "Вы играете.";
     put(LINES - 3, 1, strip, A_BOLD);
     if (ctx_.cheaterMode)
-        put(LINES - 2, 1, "CHEAT: ~выкл  T=свой ход  F=+еда  M=стать MASTER (узурпация)",
+        put(LINES - 2, 1, "CHEAT: ~выкл  M=MASTER  F=+еда  T=ход",
             COLOR_PAIR(kPairGood) | A_BOLD);
     else if (!ctx_.node.notice().empty())
         put(LINES - 2, 1, ctx_.node.notice(),
@@ -212,4 +214,4 @@ void ConnectingScreen::draw() {
     if (!ctx_.node.notice().empty()) put(LINES / 2 + 3, 2, ctx_.node.notice(), COLOR_PAIR(kPairBad));
 }
 
-}
+}  // namespace snakes::ui

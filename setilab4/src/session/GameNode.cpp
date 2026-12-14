@@ -61,14 +61,6 @@ std::string GameNode::createGame(const NewGameParams& p) {
     messenger_.beginSession(game);
     GameModel model(game, p.config, rng_);
     auto res = model.addParticipant(player, Endpoint{}, PlayerType::Human, PlayerStatus::Playing, NodeRole::Master);
-    if (res.failure != JoinFailure::None) {
-        messenger_.endSession();
-        switch (res.failure) {
-            case JoinFailure::NoRoomForSnake: return "На поле нет свободного места для змейки";
-            case JoinFailure::IdsExhausted: return "Исчерпан диапазон идентификаторов игроков";
-            default: return "Не удалось создать игру";
-        }
-    }
     MasterInit init;
     init.origin = MasterInit::Origin::NewGame;
     init.snapshot = model.snapshot();
@@ -146,7 +138,14 @@ void GameNode::tick() {
     });
 }
 
-std::optional<SessionView> GameNode::view() const { return controller_ ? controller_->view() : std::nullopt; }
+std::optional<SessionView> GameNode::view() const {
+    if (!controller_) return std::nullopt;
+    auto v = controller_->view();
+    if (!v) return std::nullopt;
+    v->pathMtu = transport_.pathMtu();
+    v->maxPacketBytes = transport_.maxDatagramBytes();
+    return v;
+}
 
 bool GameNode::isCurrentGame(const GameInfo& g) const {
     return controller_ && g.name == currentGame_ && (transport_.isSelf(g.master) || g.master == currentMaster_);

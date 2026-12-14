@@ -89,6 +89,10 @@ void LobbyScreen::draw() {
     put(1, 3, std::string("Локальная сеть: ") + (lan ? "доступна" : "недоступна"));
     put(1, 32, "●", COLOR_PAIR(srv ? kPairGood : kPairBad));
     put(1, 34, std::string("Сервер курса: ") + (srv ? "доступен" : "нет ответа"));
+    put(2, 1,
+        "MTU " + std::to_string(ctx_.node.pathMtu()) + " · макс. UDP-пакет "
+            + std::to_string(ctx_.node.maxPacketBytes()) + " байт (при малом MTU у MASTER State может не уйти)",
+        COLOR_PAIR(kPairDim));
     put(3, 1, "Доступные игры (обновляется автоматически)", A_BOLD);
     auto games = sortedGames();
     if (games.empty()) put(5, 3, "Игр пока не найдено. Создайте свою (C) или подождите анонсы.", COLOR_PAIR(kPairDim));

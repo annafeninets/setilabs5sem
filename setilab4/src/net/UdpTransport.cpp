@@ -77,27 +77,21 @@ UdpTransport::~UdpTransport() {
 void UdpTransport::refreshInterfaces() {
     std::set<std::uint32_t> locals, sendable;
     auto ifaces = listLocalInterfaces();
+    int minMtu = 0;
     for (const auto& i : ifaces) {
         locals.insert(i.ip);
         if (i.multicast && !i.loopback) sendable.insert(i.ip);
+        if (!i.loopback && i.mtu > 0 && (minMtu == 0 || i.mtu < minMtu)) minMtu = i.mtu;
     }
     localAddresses_ = std::move(locals);
     sendInterfaces_ = sendable;
+    pathMtu_ = minMtu > 0 ? minMtu : 1500;
+    maxDatagramBytes_ = maxUdpPayloadForMtu(pathMtu_);
 
     if (mcastFd_ < 0) return;
 
     ip_mreq mreq{};
     inet_pton(AF_INET, kMulticastGroup, &mreq.imr_multiaddr);
-
-    for (auto it = joinedInterfaces_.begin(); it != joinedInterfaces_.end();) {
-        if (*it == 0 || sendInterfaces_.count(*it)) {
-            ++it;
-            continue;
-        }
-        mreq.imr_interface.s_addr = htonl(*it);
-        setsockopt(mcastFd_, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof mreq);
-        it = joinedInterfaces_.erase(it);
-    }
 
     if (!joinedInterfaces_.count(0)) {
         mreq.imr_interface.s_addr = htonl(INADDR_ANY);
@@ -141,13 +135,27 @@ bool UdpTransport::isSelf(const Endpoint& ep) const {
 }
 
 Endpoint UdpTransport::localEndpoint() const {
+    auto isLoopback = [](std::uint32_t ip) { return (ip >> 24) == 127; };
+    auto isVboxInternal = [](std::uint32_t ip) {
+        const std::uint32_t a = (ip >> 24) & 0xffu;
+        const std::uint32_t b = (ip >> 16) & 0xffu;
+        if (a == 10 && b == 0 && ((ip >> 8) & 0xffu) <= 3) return true;
+        if (a == 192 && b == 168 && ((ip >> 8) & 0xffu) == 56) return true;
+        return false;
+    };
+    auto score = [&](std::uint32_t ip) -> int {
+        if (isLoopback(ip) || ip == 0) return -1000;
+        int s = 0;
+        if (sendInterfaces_.count(ip)) s += 100;
+        if (!isVboxInternal(ip)) s += 50;
+        return s;
+    };
     std::uint32_t chosen = 0;
+    int best = -10000;
     for (std::uint32_t ip : localAddresses_) {
-        if ((ip >> 24) == 127) continue;
-        chosen = ip;
-        break;
+        const int s = score(ip);
+        if (s > best) { best = s; chosen = ip; }
     }
-    if (chosen == 0 && !localAddresses_.empty()) chosen = *localAddresses_.begin();
     if (chosen == 0) chosen = 0x7F000001u;
     return Endpoint{chosen, localPort_};
 }

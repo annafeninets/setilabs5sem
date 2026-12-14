@@ -33,8 +33,13 @@ std::int64_t ReliableMessenger::allocSeq() {
 
 std::string ReliableMessenger::encodeChecked(const GameMessage& m) const {
     std::string bytes = Codec::encode(m);
-    if (bytes.size() > kMaxDatagramBytes)
-        throw ProtocolError("сообщение превышает 1200 байт (" + std::to_string(bytes.size()) + ")");
+    const std::size_t limit = transport_.maxDatagramBytes();
+    if (bytes.size() > limit) {
+        throw ProtocolError(
+            "сообщение " + std::to_string(bytes.size()) + " байт не влезает в MTU "
+            + std::to_string(transport_.pathMtu()) + " (макс. UDP payload "
+            + std::to_string(limit) + " байт). При малом MTU у MASTER State не уходит.");
+    }
     return bytes;
 }
 
@@ -70,7 +75,7 @@ std::int64_t ReliableMessenger::sendRequest(const Endpoint& to, std::optional<st
                 break;
             }
         }
-        if (queue.size() >= params_.maxPendingPerPeer) queue.erase(queue.begin());
+        if (queue.size() >= params_.maxPendingPerPeer) return m.msgSeq;  // нечего вытеснять: сообщение пропускаем
     }
     while (!queue.empty() && queue.begin()->first <= m.msgSeq - std::int64_t(params_.dedupWindow))
         queue.erase(queue.begin());
@@ -122,13 +127,10 @@ bool ReliableMessenger::commit(const Endpoint& from, std::int64_t seq, std::stri
     }
     Window& w = it->second;
     w.replies[seq] = std::move(reply);
-    const bool advance =
-        seq > w.high && (w.high < 0 || seq <= w.high + std::int64_t(params_.dedupWindow));
-    if (advance) {
+    if (seq > w.high) {
         w.high = seq;
         const std::int64_t low = w.high - std::int64_t(params_.dedupWindow) + 1;
-        for (auto r = w.replies.begin(); r != w.replies.end();)
-            r = (r->first < low) ? w.replies.erase(r) : std::next(r);
+        for (auto r = w.replies.begin(); r != w.replies.end();) r = (r->first < low) ? w.replies.erase(r) : std::next(r);
     }
     return true;
 }
@@ -217,7 +219,7 @@ void ReliableMessenger::retarget(const Endpoint& from, const Endpoint& to, std::
         p.bytes = encodeChecked(p.msg);
         p.lastSent = clock_.now();
         transmit(to, p.bytes);
-        dest[seq] = std::move(p);
+        dest.emplace(seq, std::move(p));
     }
 }
 

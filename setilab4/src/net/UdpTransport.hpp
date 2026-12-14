@@ -27,6 +27,8 @@ namespace snakes {
         void sendMulticast(const std::string& datagram) override;
         bool isSelf(const Endpoint& ep) const override;
         Endpoint localEndpoint() const override;
+        std::size_t maxDatagramBytes() const override { return maxDatagramBytes_; }
+        int pathMtu() const override { return pathMtu_; }
 
         struct Received {
             Endpoint from;
@@ -44,6 +46,8 @@ namespace snakes {
         std::set<std::uint32_t> joinedInterfaces_;
         std::set<std::uint32_t> sendInterfaces_;
         std::set<std::uint32_t> localAddresses_;
+        int pathMtu_ = 1500;
+        std::size_t maxDatagramBytes_ = kMaxDatagramBytes;
     };
 
 }
