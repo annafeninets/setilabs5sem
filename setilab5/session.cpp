@@ -39,13 +39,15 @@ void setNoDelay(int fd) {
 }
 
 Session::Session(FileDescriptor client, Epoll& epoll, Logger& logger, DnsResolver& dns,
-                 const CredentialStore& credentials, ClosedCallback onClosed)
+                 const CredentialStore& credentials, ClosedCallback onClosed,
+                 DeadlineCallback onDeadline)
     : client_(std::move(client)),
       epoll_(epoll),
       logger_(logger),
       dns_(dns),
       credentials_(credentials),
       onClosed_(std::move(onClosed)),
+      onDeadline_(std::move(onDeadline)),
       clientSide_(*this, true),
       remoteSide_(*this, false),
       clientWatch_(epoll, clientSide_),
@@ -71,10 +73,15 @@ void Session::start() {
     peer_ = std::string(ip) + ":" + std::to_string(ntohs(pa.sin_port));
     setNoDelay(client_.get());
     stateDeadline_ = Clock::now() + kHandshakeTimeout;
-    if (!clientWatch_.set(client_.get(), EPOLLIN)) {
+    armDeadline();
+    if (!clientWatch_.set(client_.get(), EPOLLIN | EPOLLET)) {
         log("ERROR: epoll_ctl: %s", std::strerror(errno));
         close();
     }
+}
+
+void Session::armDeadline() {
+    if (onDeadline_) onDeadline_(this);
 }
 
 void Session::closeRemote() {
@@ -101,6 +108,7 @@ void Session::fail(uint8_t replyCode, const std::string& reason) {
     c2r_.clear();
     state_ = State::Failing;
     failDeadline_ = Clock::now() + kFailTimeout;
+    armDeadline();
     if (clientWrShut_) return close();
     auto msg = socks5::makeReply(replyCode);
     r2c_.append(msg.data(), msg.size());
@@ -232,6 +240,7 @@ void Session::parseHandshake() {
             r2c_.append(msg.data(), msg.size());
             state_ = State::Failing;
             failDeadline_ = Clock::now() + kFailTimeout;
+            armDeadline();
             return;
         }
         auto msg = socks5::makeMethodReply(method);
@@ -255,6 +264,7 @@ void Session::parseHandshake() {
             r2c_.append(msg.data(), msg.size());
             state_ = State::Failing;
             failDeadline_ = Clock::now() + kFailTimeout;
+            armDeadline();
             return;
         }
         log("authenticated as '%s'", printable(a.username).c_str());
@@ -299,6 +309,7 @@ void Session::startResolve() {
     dnsPending_ = true;
     state_ = State::Resolving;
     stateDeadline_ = Clock::now() + kDnsTimeout;
+    armDeadline();
 }
 
 void Session::onResolved(std::vector<in_addr> addrs) {
@@ -331,6 +342,7 @@ void Session::connectNext(int lastErr) {
         remote_ = std::move(fd);
         state_ = State::Connecting;
         stateDeadline_ = Clock::now() + kConnectTimeout;
+        armDeadline();
         if (r == 0) onConnected();
         else updateInterest();
         return;
@@ -482,6 +494,8 @@ void Session::updateInterest() {
         rm &= ~static_cast<uint32_t>(EPOLLIN);
     }
 
+    if (cm != 0) cm |= EPOLLET;
+    if (rm != 0) rm |= EPOLLET;
     bool ok = clientWatch_.set(client_.get(), cm);
     if (ok && remote_.valid()) ok = remoteWatch_.set(remote_.get(), rm);
     if (!ok) {

@@ -19,8 +19,11 @@ class Session {
 public:
     using ClosedCallback = std::function<void(Session*)>;
 
+    using DeadlineCallback = std::function<void(Session*)>;
+
     Session(FileDescriptor client, Epoll& epoll, Logger& logger, DnsResolver& dns,
-            const CredentialStore& credentials, ClosedCallback onClosed);
+            const CredentialStore& credentials, ClosedCallback onClosed,
+            DeadlineCallback onDeadline);
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
@@ -80,6 +83,7 @@ private:
     void updateInterest();
     void closeRemote();
     void close();
+    void armDeadline();
 
     FileDescriptor client_;
     FileDescriptor remote_;
@@ -88,6 +92,7 @@ private:
     DnsResolver& dns_;
     const CredentialStore& credentials_;
     ClosedCallback onClosed_;
+    DeadlineCallback onDeadline_;
     Side clientSide_, remoteSide_;
     Watch clientWatch_, remoteWatch_;
 

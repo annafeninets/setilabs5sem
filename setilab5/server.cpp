@@ -44,7 +44,6 @@ Server::Server(uint16_t port, const sockaddr_in& dnsServer, CredentialStore cred
 }
 
 void Server::run() {
-    int nextSessionMs = -1;
     for (;;) {
         if (acceptPaused_ && Clock::now() >= acceptResumeAt_) resumeAccept();
         int timeout = dns_.processTimeouts();
@@ -52,28 +51,51 @@ void Server::run() {
             int wait = msUntilAcceptResume();
             if (timeout < 0 || wait < timeout) timeout = wait;
         }
-        if (nextSessionMs >= 0 && (timeout < 0 || nextSessionMs < timeout)) timeout = nextSessionMs;
-        epoll_.poll(timeout);
-
-        nextSessionMs = -1;
-        if (!sessions_.empty()) {
-            std::vector<Session*> timedOut;
-            for (auto& entry : sessions_) {
-                int w = entry.first->timeoutMs();
-                if (w == 0) timedOut.push_back(entry.first);
-                else if (w > 0 && (nextSessionMs < 0 || w < nextSessionMs)) nextSessionMs = w;
-            }
-            for (Session* s : timedOut) {
-                if (!s->closed()) s->onTimeout();
-            }
-            nextSessionMs = -1;
-            for (auto& entry : sessions_) {
-                if (entry.first->closed()) continue;
-                int w = entry.first->timeoutMs();
-                if (w >= 0 && (nextSessionMs < 0 || w < nextSessionMs)) nextSessionMs = w;
-            }
+        if (nextSessionDeadline_ != Clock::time_point::max()) {
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          nextSessionDeadline_ - Clock::now())
+                          .count();
+            int wait = static_cast<int>(ms < 0 ? 0 : ms) + kTimerSlackMs;
+            if (timeout < 0 || wait < timeout) timeout = wait;
         }
+        epoll_.poll(timeout);
+        if (Clock::now() >= nextSessionDeadline_) processSessionTimeouts();
         graveyard_.clear();
+    }
+}
+
+void Server::armSessionDeadline(Session* session) {
+    if (!session || session->closed()) return;
+    int w = session->timeoutMs();
+    if (w < 0) return;
+    auto tp = Clock::now() + std::chrono::milliseconds(w);
+    if (tp < nextSessionDeadline_) nextSessionDeadline_ = tp;
+}
+
+void Server::processSessionTimeouts() {
+    nextSessionDeadline_ = Clock::time_point::max();
+    if (sessions_.empty()) return;
+    std::vector<Session*> timedOut;
+    for (auto& entry : sessions_) {
+        int w = entry.first->timeoutMs();
+        if (w == 0) timedOut.push_back(entry.first);
+        else if (w > 0) {
+            auto tp = Clock::now() + std::chrono::milliseconds(w);
+            if (tp < nextSessionDeadline_) nextSessionDeadline_ = tp;
+        }
+    }
+    for (Session* s : timedOut) {
+        if (!s->closed()) s->onTimeout();
+    }
+    if (!timedOut.empty()) {
+        nextSessionDeadline_ = Clock::time_point::max();
+        for (auto& entry : sessions_) {
+            if (entry.first->closed()) continue;
+            int w = entry.first->timeoutMs();
+            if (w < 0) continue;
+            auto tp = Clock::now() + std::chrono::milliseconds(w);
+            if (tp < nextSessionDeadline_) nextSessionDeadline_ = tp;
+        }
     }
 }
 
@@ -87,8 +109,10 @@ void Server::onEvent(uint32_t) {
             pauseAccept();
             return;
         }
-        auto session = std::make_unique<Session>(FileDescriptor(fd), epoll_, logger_, dns_, credentials_,
-                                                 [this](Session* s) { release(s); });
+        auto session = std::make_unique<Session>(
+            FileDescriptor(fd), epoll_, logger_, dns_, credentials_,
+            [this](Session* s) { release(s); },
+            [this](Session* s) { armSessionDeadline(s); });
         Session* raw = session.get();
         sessions_.emplace(raw, std::move(session));
         raw->start();

@@ -41,4 +41,8 @@ private:
     std::vector<std::unique_ptr<Session>> graveyard_;
     bool acceptPaused_ = false;
     Clock::time_point acceptResumeAt_;
+    Clock::time_point nextSessionDeadline_{Clock::time_point::max()};
+
+    void armSessionDeadline(Session* session);
+    void processSessionTimeouts();
 };
