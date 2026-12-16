@@ -30,13 +30,15 @@ void ReplicaController::onMessage(const Endpoint& from, const GameMessage& m) {
         return;
     }
     if (!fromMasterValid(m)) return;
-    s_.messenger.noteHeard(from);
 
     if (m.is<AckMsg>()) {
         auto acked = s_.messenger.onAck(from, m.msgSeq);
-        if (acked && leaving_ && acked->msgSeq == leaveSeq_) host_.finish("Вы вышли из игры", false);
+        if (!acked) return;
+        s_.messenger.noteHeard(from);
+        if (leaving_ && acked->msgSeq == leaveSeq_) host_.finish("Вы вышли из игры", false);
         return;
     }
+    s_.messenger.noteHeard(from);
     if (!requiresAck(m.body)) return;
     if (s_.messenger.admit(from, m.msgSeq) != ReliableMessenger::Admission::Fresh) return;
 
@@ -59,20 +61,14 @@ void ReplicaController::handleState(const GameMessage& m) {
     }
     std::string why;
     auto snap = StateMapper::fromDto(st, gameName_, config_, masterEp_, &why);
-    if (!snap) {
-        s_.messenger.ack(masterEp_, m.msgSeq, masterId_);
-        return;
-    }
+    if (!snap) return;
     const Participant* master = nullptr;
     const Participant* me = nullptr;
     for (const auto& p : snap->participants) {
         if (p.role == NodeRole::Master) master = &p;
         if (p.id == selfId_) me = &p;
     }
-    if (!master || master->id != masterId_) {
-        s_.messenger.ack(masterEp_, m.msgSeq, masterId_);
-        return;
-    }
+    if (!master || master->id != masterId_) return;
     s_.messenger.ack(masterEp_, m.msgSeq, masterId_);
     if (!me) {
         host_.finish("Ведущий исключил вас из игры (потеряна связь)", true);
@@ -106,6 +102,7 @@ void ReplicaController::handleError(const GameMessage& m) {
     const ErrorMsg& e = m.as<ErrorMsg>();
     s_.messenger.ack(masterEp_, m.msgSeq, masterId_);
     if (statusSeq_ && e.requestSeq == *statusSeq_) {
+        s_.messenger.onAck(masterEp_, *statusSeq_);
         statusSeq_.reset();
         statusPending_ = false;
         statusDeadline_.reset();
@@ -121,7 +118,9 @@ void ReplicaController::handleDeputyClaim(const Endpoint& from, const GameMessag
     if (!deputy || deputy->endpoint != from || deputy->id != *m.senderId || deputy->id == selfId_) return;
     if (s_.messenger.admit(from, m.msgSeq) != ReliableMessenger::Admission::Fresh) return;
     s_.messenger.ack(from, m.msgSeq, deputy->id);
+    if (n.stateOrder < lastOrder_) return;
     switchMaster(from, deputy->id);
+    if (n.stateOrder > lastOrder_) lastOrder_ = n.stateOrder;
     if (n.receiverRole && *n.receiverRole == NodeRole::Deputy) {
         role_ = NodeRole::Deputy;
         model_.setRole(selfId_, NodeRole::Deputy);

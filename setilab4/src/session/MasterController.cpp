@@ -1,3 +1,4 @@
+#include <limits>
 #include "core/Types.hpp"
 #include "session/MasterController.hpp"
 
@@ -47,9 +48,12 @@ void MasterController::onMessage(const Endpoint& from, const GameMessage& m) {
         return;
     }
     const Participant* member = authenticate(from, m);
-    if (member) s_.messenger.noteHeard(from);
 
-    if (m.is<AckMsg>()) { if (member) handleAck(from, m); return; }
+    if (m.is<AckMsg>()) {
+        if (member) handleAck(from, m);
+        return;
+    }
+    if (member) s_.messenger.noteHeard(from);
     if (m.is<JoinMsg>()) { handleJoin(from, m); return; }
     if (!requiresAck(m.body)) return;
 
@@ -70,9 +74,15 @@ void MasterController::onMessage(const Endpoint& from, const GameMessage& m) {
 
 void MasterController::handleAck(const Endpoint& from, const GameMessage& m) {
     auto acked = s_.messenger.onAck(from, m.msgSeq);
-    if (!acked || leavePhase_ == LeavePhase::None) return;
+    if (!acked) return;
+    s_.messenger.noteHeard(from);
+    if (leavePhase_ == LeavePhase::None) return;
     if (from == leaveDeputy_ && acked->msgSeq == leaveSeq_) {
         if (leavePhase_ == LeavePhase::SendingState) {
+            if (model_.stateOrder() >= std::numeric_limits<std::int32_t>::max()) {
+                host_.finish("Исчерпан диапазон state_order: игра завершена", true);
+                return;
+            }
             NodeRoleChangeMsg nrc;
             nrc.senderRole = NodeRole::Normal;
             nrc.receiverRole = NodeRole::Master;
@@ -179,6 +189,7 @@ void MasterController::removeMember(std::int32_t id) {
     lastSteerSeq_.erase(id);
     lastStatusSeq_.erase(id);
     s_.messenger.unwatch(ep);
+    s_.messenger.dropPending(ep);
     if (deputyNotice_ == id) deputyNotice_.reset();
     ensureDeputy();
     publishChange();

@@ -9,6 +9,15 @@ namespace snakes {
 
 using namespace proto;
 
+namespace {
+bool isDroppable(const GameMessage& m) {
+    return m.is<SteerMsg>() || m.is<StateMsg>() || m.is<PingMsg>();
+}
+bool isReplaceable(const GameMessage& m) {
+    return m.is<SteerMsg>() || m.is<StateMsg>();
+}
+}  // namespace
+
 ReliableMessenger::ReliableMessenger(ITransport& transport, const IClock& clock, MessengerParams params)
     : transport_(transport), clock_(clock), params_(params) {}
 
@@ -49,36 +58,60 @@ void ReliableMessenger::transmit(const Endpoint& to, const std::string& bytes) {
     if (it != peers_.end()) it->second.lastSent = clock_.now();
 }
 
+void ReliableMessenger::purgeOutOfWindowDroppable(std::map<std::int64_t, Pending>& queue, std::int64_t newestSeq) {
+    const std::int64_t low = newestSeq - std::int64_t(params_.dedupWindow);
+    for (auto it = queue.begin(); it != queue.end();) {
+        if (it->first > low) break;
+        if (isDroppable(it->second.msg)) it = queue.erase(it);
+        else ++it;
+    }
+}
+
 std::int64_t ReliableMessenger::sendRequest(const Endpoint& to, std::optional<std::int32_t> receiverId,
                                             MessageBody body) {
     GameMessage m;
-    m.msgSeq = allocSeq();
     m.senderId = selfId_;
     m.receiverId = receiverId;
     m.gameName = gameName_;
     m.body = std::move(body);
 
     auto& queue = pending_[to];
-    const bool replaceable = m.is<SteerMsg>() || m.is<StateMsg>();
-    const bool droppable = replaceable || m.is<PingMsg>();
-    if (replaceable) {
+    if (isReplaceable(m)) {
         for (auto it = queue.begin(); it != queue.end();) {
             bool same = (m.is<SteerMsg>() && it->second.msg.is<SteerMsg>()) ||
                         (m.is<StateMsg>() && it->second.msg.is<StateMsg>());
             it = same ? queue.erase(it) : std::next(it);
         }
     }
-    if (droppable && queue.size() >= params_.maxPendingPerPeer) {
-        for (auto it = queue.begin(); it != queue.end(); ++it) {
-            if (it->second.msg.is<PingMsg>() || it->second.msg.is<SteerMsg>() || it->second.msg.is<StateMsg>()) {
-                queue.erase(it);
-                break;
+
+    const bool droppable = isDroppable(m);
+    if (queue.size() >= params_.maxPendingPerPeer) {
+        if (droppable) {
+            for (auto it = queue.begin(); it != queue.end(); ++it) {
+                if (isDroppable(it->second.msg)) {
+                    queue.erase(it);
+                    break;
+                }
             }
         }
-        if (queue.size() >= params_.maxPendingPerPeer) return m.msgSeq;  // нечего вытеснять: сообщение пропускаем
+        if (queue.size() >= params_.maxPendingPerPeer) {
+            if (droppable) {
+                for (auto it = queue.begin(); it != queue.end(); ++it) {
+                    if (isDroppable(it->second.msg)) {
+                        queue.erase(it);
+                        break;
+                    }
+                }
+            }
+        }
+        if (queue.size() >= params_.maxPendingPerPeer) {
+            throw ProtocolError("очередь неподтверждённых сообщений к endpoint переполнена (лимит "
+                               + std::to_string(params_.maxPendingPerPeer) + ")");
+        }
     }
-    while (!queue.empty() && queue.begin()->first <= m.msgSeq - std::int64_t(params_.dedupWindow))
-        queue.erase(queue.begin());
+
+    m.msgSeq = allocSeq();
+    purgeOutOfWindowDroppable(queue, m.msgSeq);
 
     Pending p;
     p.bytes = encodeChecked(m);
@@ -127,10 +160,13 @@ bool ReliableMessenger::commit(const Endpoint& from, std::int64_t seq, std::stri
     }
     Window& w = it->second;
     w.replies[seq] = std::move(reply);
-    if (seq > w.high) {
+    const bool advance =
+        seq > w.high && (w.high < 0 || seq <= w.high + std::int64_t(params_.dedupWindow));
+    if (advance) {
         w.high = seq;
         const std::int64_t low = w.high - std::int64_t(params_.dedupWindow) + 1;
-        for (auto r = w.replies.begin(); r != w.replies.end();) r = (r->first < low) ? w.replies.erase(r) : std::next(r);
+        for (auto r = w.replies.begin(); r != w.replies.end();)
+            r = (r->first < low) ? w.replies.erase(r) : std::next(r);
     }
     return true;
 }
@@ -160,12 +196,25 @@ void ReliableMessenger::reject(const Endpoint& from, std::int64_t requestSeq, st
     m.body = e;
     std::string bytes = encodeChecked(m);
     commit(from, requestSeq, bytes);
+    transmit(from, bytes);
+
+    auto& queue = pending_[from];
+    purgeOutOfWindowDroppable(queue, m.msgSeq);
+    if (queue.size() >= params_.maxPendingPerPeer) {
+        for (auto it = queue.begin(); it != queue.end(); ++it) {
+            if (isDroppable(it->second.msg)) {
+                queue.erase(it);
+                break;
+            }
+        }
+    }
+    if (queue.size() >= params_.maxPendingPerPeer) return;
+
     Pending p;
     p.bytes = bytes;
-    p.msg = m;
+    p.msg = std::move(m);
     p.firstSent = p.lastSent = clock_.now();
-    transmit(from, bytes);
-    pending_[from].emplace(m.msgSeq, std::move(p));
+    queue.emplace(p.msg.msgSeq, std::move(p));
 }
 
 std::optional<GameMessage> ReliableMessenger::onAck(const Endpoint& from, std::int64_t seq) {
@@ -186,6 +235,9 @@ void ReliableMessenger::watch(const Endpoint& ep, std::optional<std::int32_t> re
 
 void ReliableMessenger::unwatch(const Endpoint& ep) {
     peers_.erase(ep);
+}
+
+void ReliableMessenger::dropPending(const Endpoint& ep) {
     pending_.erase(ep);
 }
 
@@ -219,7 +271,7 @@ void ReliableMessenger::retarget(const Endpoint& from, const Endpoint& to, std::
         p.bytes = encodeChecked(p.msg);
         p.lastSent = clock_.now();
         transmit(to, p.bytes);
-        dest.emplace(seq, std::move(p));
+        dest[seq] = std::move(p);
     }
 }
 
@@ -260,7 +312,12 @@ void ReliableMessenger::tick() {
     std::vector<std::pair<Endpoint, std::optional<std::int32_t>>> idle;
     for (const auto& [ep, p] : peers_)
         if (now - p.lastSent >= params_.pingIdle) idle.emplace_back(ep, p.receiverId);
-    for (const auto& [ep, rid] : idle) sendRequest(ep, rid, PingMsg{});
+    for (const auto& [ep, rid] : idle) {
+        try {
+            sendRequest(ep, rid, PingMsg{});
+        } catch (const ProtocolError&) {
+        }
+    }
 }
 
 }

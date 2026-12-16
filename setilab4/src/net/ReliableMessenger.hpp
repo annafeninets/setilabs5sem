@@ -51,6 +51,7 @@ public:
 
     void watch(const Endpoint& ep, std::optional<std::int32_t> receiverId);
     void unwatch(const Endpoint& ep);
+    void dropPending(const Endpoint& ep);
     bool isWatched(const Endpoint& ep) const { return peers_.count(ep) > 0; }
     void setPeerReceiverId(const Endpoint& ep, std::optional<std::int32_t> id);
     void noteHeard(const Endpoint& ep);
@@ -83,6 +84,7 @@ private:
     void transmit(const Endpoint& to, const std::string& bytes);
     std::string encodeChecked(const proto::GameMessage& m) const;
     bool commit(const Endpoint& from, std::int64_t seq, std::string reply);
+    void purgeOutOfWindowDroppable(std::map<std::int64_t, Pending>& queue, std::int64_t newestSeq);
 
     ITransport& transport_;
     const IClock& clock_;

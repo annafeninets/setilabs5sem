@@ -127,7 +127,7 @@ void GameScreen::drawSide(const SessionView& v, int top, int left, int width) {
             std::to_string(v.config.stateDelayMs) + " мс");
     put(y++, left,
         "MTU " + std::to_string(v.pathMtu) + " · макс. пакет " + std::to_string(v.maxPacketBytes) + " байт"
-            + (v.maxPacketBytes < kMaxDatagramBytes ? " ⚠ малый MTU" : ""),
+            + (v.maxPacketBytes < kMaxDatagramBytes ? " малый MTU" : ""),
         v.maxPacketBytes < kMaxDatagramBytes ? (COLOR_PAIR(kPairBad) | A_BOLD) : COLOR_PAIR(kPairDim));
     y += 1;
     const bool playing = v.selfStatus == PlayerStatus::Playing;

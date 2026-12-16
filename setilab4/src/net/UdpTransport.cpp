@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 
@@ -135,26 +136,41 @@ bool UdpTransport::isSelf(const Endpoint& ep) const {
 }
 
 Endpoint UdpTransport::localEndpoint() const {
+    if (const char* pref = std::getenv("SNAKES_ADVERTISE_IP")) {
+        if (auto ip = Endpoint::parseIp(pref)) {
+            if (localAddresses_.count(*ip) || (*ip >> 24) == 127)
+                return Endpoint{*ip, localPort_};
+        }
+    }
     auto isLoopback = [](std::uint32_t ip) { return (ip >> 24) == 127; };
     auto isVboxInternal = [](std::uint32_t ip) {
         const std::uint32_t a = (ip >> 24) & 0xffu;
         const std::uint32_t b = (ip >> 16) & 0xffu;
-        if (a == 10 && b == 0 && ((ip >> 8) & 0xffu) <= 3) return true;
-        if (a == 192 && b == 168 && ((ip >> 8) & 0xffu) == 56) return true;
+        const std::uint32_t c = (ip >> 8) & 0xffu;
+        if (a == 10 && b == 0 && c <= 3) return true;
+        if (a == 192 && b == 168 && c == 56) return true;
         return false;
     };
     auto score = [&](std::uint32_t ip) -> int {
         if (isLoopback(ip) || ip == 0) return -1000;
-        int s = 0;
+        if (isVboxInternal(ip)) return -50;
+        int s = 20;
         if (sendInterfaces_.count(ip)) s += 100;
-        if (!isVboxInternal(ip)) s += 50;
+        const std::uint32_t a = (ip >> 24) & 0xffu;
+        const std::uint32_t b = (ip >> 16) & 0xffu;
+        if (a == 10 && b == 69) s += 40;
+        if (a == 192 && b == 168 && ((ip >> 8) & 0xffu) == 43) s += 40;
+        if (a == 192 && b == 168 && ((ip >> 8) & 0xffu) == 137) s += 40;
         return s;
     };
     std::uint32_t chosen = 0;
     int best = -10000;
     for (std::uint32_t ip : localAddresses_) {
         const int s = score(ip);
-        if (s > best) { best = s; chosen = ip; }
+        if (s > best) {
+            best = s;
+            chosen = ip;
+        }
     }
     if (chosen == 0) chosen = 0x7F000001u;
     return Endpoint{chosen, localPort_};
@@ -174,5 +190,4 @@ void UdpTransport::receiveAll(bool multicastSocket, std::vector<Received>& out) 
         out.push_back({ep, std::string(buf, std::size_t(n)), multicastSocket});
     }
 }
-
 }

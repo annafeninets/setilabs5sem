@@ -31,18 +31,21 @@ void JoiningController::fail(const std::string& text) {
 void JoiningController::onMessage(const Endpoint& from, const GameMessage& m) {
     if (from != t_.master || !m.gameName || *m.gameName != t_.gameName) return;
     if (m.senderId && masterId_ && *m.senderId != *masterId_) return;
-    lastHeard_ = s_.clock.now();
-    if (acked_) s_.messenger.noteHeard(from);
 
     if (m.is<AckMsg>()) {
         if (acked_ || m.msgSeq != joinSeq_ || !m.receiverId) return;
-        if (bufferedReceiver_ && *bufferedReceiver_ != *m.receiverId) { fail("Ведущий выдал несогласованные идентификаторы"); return; }
+        if (bufferedReceiver_ && *bufferedReceiver_ != *m.receiverId) {
+            fail("Ведущий выдал несогласованные идентификаторы");
+            return;
+        }
         if (!s_.messenger.onAck(from, m.msgSeq)) return;
+        lastHeard_ = s_.clock.now();
         acked_ = true;
         selfId_ = *m.receiverId;
         masterId_ = m.senderId;
         s_.messenger.setSelfId(selfId_);
         s_.messenger.watch(from, masterId_);
+        s_.messenger.noteHeard(from);
         tryComplete();
         return;
     }
@@ -50,8 +53,10 @@ void JoiningController::onMessage(const Endpoint& from, const GameMessage& m) {
         const ErrorMsg& e = m.as<ErrorMsg>();
         if (e.requestSeq != joinSeq_ || acked_) return;
         if (s_.messenger.admit(from, m.msgSeq) != ReliableMessenger::Admission::Fresh) return;
-        s_.messenger.ack(from, m.msgSeq, masterId_);
+        lastHeard_ = s_.clock.now();
+        s_.messenger.ack(from, m.msgSeq, m.senderId);
         s_.messenger.unwatch(from);
+        s_.messenger.dropPending(from);
         host_.finish(e.message, true);
         return;
     }
@@ -60,19 +65,43 @@ void JoiningController::onMessage(const Endpoint& from, const GameMessage& m) {
         if (acked_ && (!m.receiverId || *m.receiverId != selfId_)) return;
         if (!acked_ && !m.receiverId) return;
         if (s_.messenger.admit(from, m.msgSeq) != ReliableMessenger::Admission::Fresh) return;
+
         if (m.is<StateMsg>()) {
             const GameStateDto& st = m.as<StateMsg>().state;
             if (!acked_) {
+                const Endpoint selfEp = s_.transport.localEndpoint();
                 bool known = false;
-                for (const auto& p : st.players) if (p.id == *m.receiverId) known = true;
+                for (const auto& p : st.players) {
+                    if (p.id != *m.receiverId) continue;
+                    if (p.ipAddress && p.port) {
+                        auto ip = Endpoint::parseIp(*p.ipAddress);
+                        if (ip && *p.port >= 1 && *p.port <= 65535) {
+                            Endpoint claimed{*ip, static_cast<std::uint16_t>(*p.port)};
+                            if (claimed == selfEp) known = true;
+                        }
+                    } else if (s_.transport.isSelf(from)) {
+                        known = true;
+                    }
+                    break;
+                }
                 if (!known) return;
             }
+            lastHeard_ = s_.clock.now();
             if (!buffered_ || st.stateOrder > buffered_->stateOrder) {
                 buffered_ = st;
                 bufferedReceiver_ = m.receiverId;
             }
+        } else {
+            lastHeard_ = s_.clock.now();
         }
-        s_.messenger.ack(from, m.msgSeq, masterId_);
+
+        const auto prevSelf = s_.messenger.selfId();
+        if (!acked_ && m.receiverId) s_.messenger.setSelfId(*m.receiverId);
+        const std::optional<std::int32_t> ackTo = m.senderId ? m.senderId : masterId_;
+        s_.messenger.ack(from, m.msgSeq, ackTo);
+        if (!acked_) s_.messenger.setSelfId(prevSelf);
+
+        if (acked_) s_.messenger.noteHeard(from);
         if (m.is<StateMsg>()) tryComplete();
     }
 }
@@ -89,7 +118,11 @@ void JoiningController::tryComplete() {
     if (!acked_ || !t_.config || !buffered_) return;
     std::string why;
     auto snap = StateMapper::fromDto(*buffered_, t_.gameName, *t_.config, t_.master, &why);
-    if (!snap) { fail("Некорректное состояние игры: " + why); return; }
+    if (!snap) {
+        buffered_.reset();
+        bufferedReceiver_.reset();
+        return;
+    }
     ReplicaInit init;
     init.gameName = t_.gameName;
     init.config = *t_.config;
@@ -115,25 +148,33 @@ void JoiningController::onTick() {
         }
         return;
     }
-    if (now - attemptStart_ >= Millis(timing::kJoinConfigTimeoutMs)) { fail("Не удалось подключиться к игре: нет ответа"); return; }
+    if (now - attemptStart_ >= Millis(timing::kJoinConfigTimeoutMs)) {
+        fail("Не удалось подключиться к игре: нет ответа");
+        return;
+    }
     if (now - lastHeard_ >= Millis(timing::kPeerTimeoutMs)) {
         if (!recoveryStart_) recoveryStart_ = now;
         for (const GameInfo& g : s_.catalog.findByName(t_.gameName)) {
             if (g.master == t_.master) continue;
-            s_.messenger.unwatch(t_.master);
+            const Endpoint old = t_.master;
+            s_.messenger.retarget(old, g.master, std::nullopt);
+            s_.messenger.unwatch(old);
             t_.master = g.master;
-            t_.config = g.config;
+            if (g.config.validate()) t_.config = g.config;
+            buffered_.reset();
+            bufferedReceiver_.reset();
             attemptStart_ = lastHeard_ = now;
             recoveryStart_.reset();
-            sendJoin();
             return;
         }
-        if (now - *recoveryStart_ >= Millis(timing::kMasterRecoveryMs)) fail("Ведущий недоступен, новая игра с таким именем не найдена");
+        if (now - *recoveryStart_ >= Millis(timing::kMasterRecoveryMs))
+            fail("Ведущий недоступен, новая игра с таким именем не найдена");
     }
 }
 
 void JoiningController::leave() {
     s_.messenger.unwatch(t_.master);
+    s_.messenger.dropPending(t_.master);
     if (acked_) s_.messenger.sendRequest(t_.master, masterId_, LeaveMsg{});
     host_.finish("Подключение отменено", false);
 }
