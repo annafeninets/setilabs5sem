@@ -3,6 +3,7 @@
 
 namespace snakes::ui {
 
+// Экран игры: поле, участники (имя/очки/роль/статус отдельными колонками), параметры игры, действия.
 class GameScreen final : public Screen {
 public:
     explicit GameScreen(UiContext& ctx) : ctx_(ctx) {}
@@ -15,6 +16,7 @@ private:
     UiContext& ctx_;
 };
 
+// Экран ожидания подключения (Esc отменяет).
 class ConnectingScreen final : public Screen {
 public:
     explicit ConnectingScreen(UiContext& ctx) : ctx_(ctx) {}
@@ -25,4 +27,4 @@ private:
     UiContext& ctx_;
 };
 
-}
+}  // namespace snakes::ui

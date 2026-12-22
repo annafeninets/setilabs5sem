@@ -23,9 +23,29 @@ void JoiningController::sendJoin() {
     joinSeq_ = s_.messenger.sendRequest(t_.master, std::nullopt, j);
 }
 
+void JoiningController::beginLeave(bool asError, std::string text) {
+    if (leaving_) return;
+    leaveAsError_ = asError;
+    leaveText_ = std::move(text);
+    if (!acked_) {
+        s_.messenger.unwatch(t_.master);
+        s_.messenger.dropPending(t_.master);
+        host_.finish(leaveText_, leaveAsError_);
+        return;
+    }
+    leaving_ = true;
+    leaveSeq_ = s_.messenger.sendRequest(t_.master, masterId_, LeaveMsg{});
+    leaveDeadline_ = s_.clock.now() + Millis(timing::kLeaveGraceMs);
+}
+
+void JoiningController::finishLeave() {
+    s_.messenger.unwatch(t_.master);
+    s_.messenger.dropPending(t_.master);
+    host_.finish(leaveText_.empty() ? "Подключение отменено" : leaveText_, leaveAsError_);
+}
+
 void JoiningController::fail(const std::string& text) {
-    if (acked_) s_.messenger.sendRequest(t_.master, masterId_, LeaveMsg{});
-    host_.finish(text, true);
+    beginLeave(true, text);
 }
 
 void JoiningController::onMessage(const Endpoint& from, const GameMessage& m) {
@@ -33,6 +53,11 @@ void JoiningController::onMessage(const Endpoint& from, const GameMessage& m) {
     if (m.senderId && masterId_ && *m.senderId != *masterId_) return;
 
     if (m.is<AckMsg>()) {
+        if (leaving_) {
+            auto acked = s_.messenger.onAck(from, m.msgSeq);
+            if (acked && acked->msgSeq == leaveSeq_) finishLeave();
+            return;
+        }
         if (acked_ || m.msgSeq != joinSeq_ || !m.receiverId) return;
         if (bufferedReceiver_ && *bufferedReceiver_ != *m.receiverId) {
             fail("Ведущий выдал несогласованные идентификаторы");
@@ -49,6 +74,7 @@ void JoiningController::onMessage(const Endpoint& from, const GameMessage& m) {
         tryComplete();
         return;
     }
+    if (leaving_) return;
     if (m.is<ErrorMsg>()) {
         const ErrorMsg& e = m.as<ErrorMsg>();
         if (e.requestSeq != joinSeq_ || acked_) return;
@@ -69,20 +95,9 @@ void JoiningController::onMessage(const Endpoint& from, const GameMessage& m) {
         if (m.is<StateMsg>()) {
             const GameStateDto& st = m.as<StateMsg>().state;
             if (!acked_) {
-                const Endpoint selfEp = s_.transport.localEndpoint();
                 bool known = false;
                 for (const auto& p : st.players) {
-                    if (p.id != *m.receiverId) continue;
-                    if (p.ipAddress && p.port) {
-                        auto ip = Endpoint::parseIp(*p.ipAddress);
-                        if (ip && *p.port >= 1 && *p.port <= 65535) {
-                            Endpoint claimed{*ip, static_cast<std::uint16_t>(*p.port)};
-                            if (claimed == selfEp) known = true;
-                        }
-                    } else if (s_.transport.isSelf(from)) {
-                        known = true;
-                    }
-                    break;
+                    if (p.id == *m.receiverId) { known = true; break; }
                 }
                 if (!known) return;
             }
@@ -107,6 +122,7 @@ void JoiningController::onMessage(const Endpoint& from, const GameMessage& m) {
 }
 
 void JoiningController::onAnnouncement(const Endpoint& from, const GameAnnouncementDto& game) {
+    if (leaving_) return;
     if (from != t_.master || game.gameName != t_.gameName || !StateMapper::validAnnouncement(game)) return;
     if (!t_.config) {
         t_.config = game.config;
@@ -115,10 +131,11 @@ void JoiningController::onAnnouncement(const Endpoint& from, const GameAnnouncem
 }
 
 void JoiningController::tryComplete() {
-    if (!acked_ || !t_.config || !buffered_) return;
+    if (leaving_ || !acked_ || !t_.config || !buffered_) return;
     std::string why;
     auto snap = StateMapper::fromDto(*buffered_, t_.gameName, *t_.config, t_.master, &why);
     if (!snap) {
+        host_.notify("State от ведущего отклонён: " + why + " (ждём следующий)", true);
         buffered_.reset();
         bufferedReceiver_.reset();
         return;
@@ -136,15 +153,23 @@ void JoiningController::tryComplete() {
 
 void JoiningController::onTick() {
     const TimePoint now = s_.clock.now();
+    if (leaving_) {
+        if (now >= leaveDeadline_) finishLeave();
+        return;
+    }
     if (acked_) {
+        // #21: peer timeout applies while waiting for config as well as after
+        if (now - lastHeard_ >= Millis(timing::kPeerTimeoutMs)) {
+            fail("Ведущий недоступен");
+            return;
+        }
         if (!t_.config) {
             if (!lastDiscover_ || now - *lastDiscover_ >= Millis(timing::kJoinDiscoverPeriodMs)) {
                 lastDiscover_ = now;
                 s_.messenger.sendDatagram(t_.master, DiscoverMsg{});
             }
-            if (now - attemptStart_ >= Millis(timing::kJoinConfigTimeoutMs)) fail("Не получена конфигурация игры за 5 секунд");
-        } else if (now - lastHeard_ >= Millis(timing::kPeerTimeoutMs)) {
-            fail("Ведущий недоступен");
+            if (now - attemptStart_ >= Millis(timing::kJoinConfigTimeoutMs))
+                fail("Не получена конфигурация игры за 5 секунд");
         }
         return;
     }
@@ -173,10 +198,7 @@ void JoiningController::onTick() {
 }
 
 void JoiningController::leave() {
-    s_.messenger.unwatch(t_.master);
-    s_.messenger.dropPending(t_.master);
-    if (acked_) s_.messenger.sendRequest(t_.master, masterId_, LeaveMsg{});
-    host_.finish("Подключение отменено", false);
+    beginLeave(false, "Подключение отменено");
 }
 
 }

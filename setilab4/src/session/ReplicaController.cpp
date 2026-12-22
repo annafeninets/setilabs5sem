@@ -1,5 +1,3 @@
-#include <set>
-#include "core/Types.hpp"
 #include "session/ReplicaController.hpp"
 
 #include "model/StateMapper.hpp"
@@ -26,19 +24,18 @@ bool ReplicaController::fromMasterValid(const GameMessage& m) const {
 
 void ReplicaController::onMessage(const Endpoint& from, const GameMessage& m) {
     if (from != masterEp_) {
+        // Единственное сообщение не от MASTER, которое мы принимаем: заявка DEPUTY на управление при failover.
         if (m.is<NodeRoleChangeMsg>()) handleDeputyClaim(from, m);
-        return;
+        return;  // пакеты прежнего MASTER после переключения игнорируются
     }
     if (!fromMasterValid(m)) return;
+    s_.messenger.noteHeard(from);
 
     if (m.is<AckMsg>()) {
         auto acked = s_.messenger.onAck(from, m.msgSeq);
-        if (!acked) return;
-        s_.messenger.noteHeard(from);
-        if (leaving_ && acked->msgSeq == leaveSeq_) host_.finish("Вы вышли из игры", false);
+        if (acked && leaving_ && acked->msgSeq == leaveSeq_) host_.finish("Вы вышли из игры", false);
         return;
     }
-    s_.messenger.noteHeard(from);
     if (!requiresAck(m.body)) return;
     if (s_.messenger.admit(from, m.msgSeq) != ReliableMessenger::Admission::Fresh) return;
 
@@ -51,17 +48,18 @@ void ReplicaController::onMessage(const Endpoint& from, const GameMessage& m) {
     } else if (m.is<ErrorMsg>()) {
         handleError(m);
     }
+    // Join/Steer/PlayerStatusChange/Leave от MASTER не принимаются (обратное направление игнорируется)
 }
 
 void ReplicaController::handleState(const GameMessage& m) {
     const GameStateDto& st = m.as<StateMsg>().state;
-    if (st.stateOrder <= lastOrder_) {
+    if (st.stateOrder <= lastOrder_) {  // устаревший снимок: подтверждается, но не применяется
         s_.messenger.ack(masterEp_, m.msgSeq, masterId_);
         return;
     }
     std::string why;
     auto snap = StateMapper::fromDto(st, gameName_, config_, masterEp_, &why);
-    if (!snap) return;
+    if (!snap) return;  // некорректное состояние: игнорируем без подтверждения
     const Participant* master = nullptr;
     const Participant* me = nullptr;
     for (const auto& p : snap->participants) {
@@ -78,22 +76,23 @@ void ReplicaController::handleState(const GameMessage& m) {
     lastOrder_ = st.stateOrder;
     role_ = me->role == NodeRole::Master ? NodeRole::Normal : me->role;
     provisionalMaster_ = false;
+    // Запрос статуса подтверждён (ACK пришёл): фактический статус теперь задаёт этот снимок.
     if (statusSeq_ && !s_.messenger.hasPending(masterEp_, *statusSeq_)) {
         statusSeq_.reset();
         statusPending_ = false;
-        statusDeadline_.reset();
     }
 }
 
 void ReplicaController::handleRoleChange(const Endpoint& from, const GameMessage& m) {
     const NodeRoleChangeMsg& n = m.as<NodeRoleChangeMsg>();
-    const bool stale = n.stateOrder < lastOrder_;
+    const bool stale = n.stateOrder < lastOrder_;  // устаревшее уведомление подтверждается без применения
     s_.messenger.ack(from, m.msgSeq, masterId_);
     if (stale) return;
     if (n.receiverRole && *n.receiverRole == NodeRole::Deputy) {
         role_ = NodeRole::Deputy;
         model_.setRole(selfId_, NodeRole::Deputy);
     } else if (n.senderRole && *n.senderRole == NodeRole::Normal && n.receiverRole && *n.receiverRole == NodeRole::Master) {
+        // Добровольная передача управления от выходящего MASTER. Принимает только известный DEPUTY.
         if (role_ == NodeRole::Deputy) promote(MasterInit::Origin::Handover, n.stateOrder);
     }
 }
@@ -102,15 +101,14 @@ void ReplicaController::handleError(const GameMessage& m) {
     const ErrorMsg& e = m.as<ErrorMsg>();
     s_.messenger.ack(masterEp_, m.msgSeq, masterId_);
     if (statusSeq_ && e.requestSeq == *statusSeq_) {
-        s_.messenger.onAck(masterEp_, *statusSeq_);
         statusSeq_.reset();
         statusPending_ = false;
-        statusDeadline_.reset();
     }
     host_.notify(e.message, true);
 }
 
 void ReplicaController::handleDeputyClaim(const Endpoint& from, const GameMessage& m) {
+    // Только известный DEPUTY может объявить себя MASTER (sender_role = MASTER).
     const NodeRoleChangeMsg& n = m.as<NodeRoleChangeMsg>();
     if (!n.senderRole || *n.senderRole != NodeRole::Master) return;
     if (!m.gameName || *m.gameName != gameName_ || !m.senderId || !m.receiverId || *m.receiverId != selfId_) return;
@@ -118,25 +116,24 @@ void ReplicaController::handleDeputyClaim(const Endpoint& from, const GameMessag
     if (!deputy || deputy->endpoint != from || deputy->id != *m.senderId || deputy->id == selfId_) return;
     if (s_.messenger.admit(from, m.msgSeq) != ReliableMessenger::Admission::Fresh) return;
     s_.messenger.ack(from, m.msgSeq, deputy->id);
-    if (n.stateOrder < lastOrder_) return;
     switchMaster(from, deputy->id);
-    if (n.stateOrder > lastOrder_) lastOrder_ = n.stateOrder;
     if (n.receiverRole && *n.receiverRole == NodeRole::Deputy) {
         role_ = NodeRole::Deputy;
         model_.setRole(selfId_, NodeRole::Deputy);
     }
 }
 
+// ------------------------------------------------------------------ потеря MASTER
+
 void ReplicaController::switchMaster(const Endpoint& newEp, std::int32_t newId) {
     const Endpoint old = masterEp_;
-    s_.messenger.retarget(old, newEp, newId);
+    s_.messenger.retarget(old, newEp, newId);  // неподтверждённые запросы продолжают повторяться новому MASTER
     s_.messenger.unwatch(old);
     s_.messenger.watch(newEp, newId);
     masterEp_ = newEp;
     masterId_ = newId;
+    lastOrder_ = -1;  // нумерация новому MASTER продолжается от его копии, а не от нашей
     statusSeq_.reset();
-    statusPending_ = false;
-    statusDeadline_.reset();
 }
 
 void ReplicaController::promote(MasterInit::Origin origin, std::optional<std::int32_t> firstOrder) {
@@ -151,7 +148,7 @@ void ReplicaController::promote(MasterInit::Origin origin, std::optional<std::in
 }
 
 void ReplicaController::masterLost() {
-    if (leaving_) {
+    if (leaving_) {  // выходим, результат Leave не важен
         host_.finish("Вы вышли из игры", false);
         return;
     }
@@ -176,15 +173,12 @@ void ReplicaController::onTick() {
         host_.finish("Вы вышли из игры", false);
         return;
     }
-    if (statusPending_ && statusDeadline_ && now >= *statusDeadline_) {
-        statusPending_ = false;
-        statusSeq_.reset();
-        statusDeadline_.reset();
-    }
     for (const Endpoint& lost : s_.messenger.lostPeers()) {
         if (lost == masterEp_) { masterLost(); return; }
     }
 }
+
+// ------------------------------------------------------------------ команды
 
 void ReplicaController::steer(Direction d) {
     if (leaving_) return;
@@ -197,42 +191,13 @@ void ReplicaController::requestStatus(PlayerStatus st) {
     if (leaving_) return;
     statusPending_ = true;
     statusSeq_ = s_.messenger.sendRequest(masterEp_, masterId_, PlayerStatusChangeMsg{st});
-    statusDeadline_ = s_.clock.now() + Millis(timing::kPeerTimeoutMs);
 }
 
 void ReplicaController::leave() {
     if (leaving_) return;
     leaving_ = true;
     leaveSeq_ = s_.messenger.sendRequest(masterEp_, masterId_, LeaveMsg{});
-    leaveDeadline_ = s_.clock.now() + Millis(timing::kLeaveGraceMs);
-}
-
-
-void ReplicaController::cheatForceStep() {
-    host_.notify("CHEAT: сначала узурпация MASTER…", false);
-    cheatUsurpMaster();
-}
-
-void ReplicaController::cheatForceFood() {
-    host_.notify("CHEAT: сначала узурпация MASTER…", false);
-    cheatUsurpMaster();
-}
-
-void ReplicaController::cheatUsurpMaster() {
-    if (leaving_) return;
-    ModelSnapshot snap = model_.snapshot();
-    for (auto& p : snap.participants) {
-        if (p.id == selfId_) p.role = NodeRole::Master;
-        else if (p.role == NodeRole::Master || p.role == NodeRole::Deputy) p.role = NodeRole::Normal;
-    }
-    MasterInit mi;
-    mi.origin = MasterInit::Origin::Cheat;
-    mi.snapshot = std::move(snap);
-    mi.selfId = selfId_;
-    mi.firstOrder = lastOrder_ + 1;
-    s_.messenger.unwatch(masterEp_);
-    host_.notify("CHEAT: вы MASTER; прежний ведущий остаётся в игре как игрок. F/T доступны", false);
-    host_.becomeMaster(std::move(mi));
+    leaveDeadline_ = s_.clock.now() + Millis(1000);  // не получив ACK, всё равно закрываемся
 }
 
 std::optional<SessionView> ReplicaController::view() const {
@@ -242,4 +207,4 @@ std::optional<SessionView> ReplicaController::view() const {
     return v;
 }
 
-}
+}  // namespace snakes

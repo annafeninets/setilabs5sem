@@ -41,4 +41,4 @@ std::string truncateUtf8(const std::string& s, std::size_t maxBytes) {
     return s.substr(0, cut);
 }
 
-}
+}  // namespace snakes

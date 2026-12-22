@@ -7,6 +7,7 @@
 
 namespace snakes::ui {
 
+// Главный цикл: poll() по сокетам и stdin, тики протокола, отрисовка. Один поток, ничего не блокируется.
 class TuiApp {
 public:
     TuiApp(UdpTransport& transport, GameNode& node, DiscoveryService& discovery, std::string defaultName);
@@ -24,4 +25,4 @@ private:
     ConnectingScreen connecting_;
 };
 
-}
+}  // namespace snakes::ui

@@ -4,9 +4,11 @@
 
 namespace snakes {
 
+// Источник случайности (подменяется в тестах).
 class IRandom {
 public:
     virtual ~IRandom() = default;
+    // Равномерное целое в [0, bound), bound > 0.
     virtual int nextInt(int bound) = 0;
 
     template <class T>
@@ -24,4 +26,4 @@ private:
     std::mt19937 gen_;
 };
 
-}
+}  // namespace snakes

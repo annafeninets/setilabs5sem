@@ -10,7 +10,7 @@ CursesSession::CursesSession() {
     cbreak();
     noecho();
     keypad(stdscr, TRUE);
-    timeout(0);
+    timeout(0);  // чтение клавиш не блокирует цикл
     curs_set(0);
     if (has_colors()) {
         start_color();
@@ -73,4 +73,4 @@ std::string pad(const std::string& s, std::size_t width) {
     return r;
 }
 
-}
+}  // namespace snakes::ui

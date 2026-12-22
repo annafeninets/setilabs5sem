@@ -7,6 +7,7 @@
 
 namespace snakes::ui {
 
+// Универсальная форма с текстовыми полями. Работает в общем цикле, ничего не блокирует.
 class Form final : public Screen {
 public:
     struct Field {
@@ -15,6 +16,7 @@ public:
         std::size_t maxChars = 32;
         bool numeric = false;
     };
+    // onSubmit возвращает текст ошибки (форма остаётся открытой) или пустую строку (форма закрывается).
     Form(std::string title, std::vector<Field> fields, std::function<std::string(const std::vector<Field>&)> onSubmit);
 
     void handleKey(const Key& k) override;
@@ -30,4 +32,4 @@ private:
     bool closed_ = false;
 };
 
-}
+}  // namespace snakes::ui

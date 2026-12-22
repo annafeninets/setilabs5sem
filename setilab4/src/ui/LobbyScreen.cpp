@@ -89,10 +89,6 @@ void LobbyScreen::draw() {
     put(1, 3, std::string("Локальная сеть: ") + (lan ? "доступна" : "недоступна"));
     put(1, 32, "●", COLOR_PAIR(srv ? kPairGood : kPairBad));
     put(1, 34, std::string("Сервер курса: ") + (srv ? "доступен" : "нет ответа"));
-    put(2, 1,
-        "MTU " + std::to_string(ctx_.node.pathMtu()) + " · макс. UDP-пакет "
-            + std::to_string(ctx_.node.maxPacketBytes()) + " байт (при малом MTU у MASTER State может не уйти)",
-        COLOR_PAIR(kPairDim));
     put(3, 1, "Доступные игры (обновляется автоматически)", A_BOLD);
     auto games = sortedGames();
     if (games.empty()) put(5, 3, "Игр пока не найдено. Создайте свою (C) или подождите анонсы.", COLOR_PAIR(kPairDim));
@@ -101,7 +97,7 @@ void LobbyScreen::draw() {
         const GameInfo& g = games[i];
         int y = 5 + int(i) * 2;
         bool sel = i == selected_;
-        std::string badge = (g.source == GameSource::CourseServer ? "[Сервер курса] " : "[Локальная сеть] ") + g.master.toString();
+        std::string badge = g.source == GameSource::CourseServer ? "[Сервер курса]" : "[Локальная сеть]";
         put(y, 1, std::string(sel ? "> " : "  ") + pad(g.name, 24) + " " + badge, sel ? A_REVERSE | A_BOLD : A_BOLD);
         put(y + 1, 3, std::to_string(g.participants) + "/6 участников · " + std::to_string(g.snakes) + "/4 змейки · поле " +
                           std::to_string(g.config.width) + "×" + std::to_string(g.config.height) + " · ход " +
@@ -114,4 +110,4 @@ void LobbyScreen::draw() {
     put(h - 2, 1, "↑/↓ выбор · P/Enter играть · V смотреть · C создать игру · S создать на сервере курса · Q выход");
 }
 
-}
+}  // namespace snakes::ui

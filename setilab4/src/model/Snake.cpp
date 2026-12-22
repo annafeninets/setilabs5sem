@@ -13,10 +13,11 @@ bool Snake::turn(Direction d, const Field& field) {
 }
 
 void Snake::advance(Point newHead, bool grow) {
+    // Направление головы — фактическое направление последнего шага.
     direction_ = nextDirection();
     pending_.reset();
     cells_.push_front(newHead);
     if (!grow) cells_.pop_back();
 }
 
-}
+}  // namespace snakes

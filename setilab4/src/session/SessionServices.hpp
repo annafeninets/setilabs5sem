@@ -10,6 +10,7 @@
 
 namespace snakes {
 
+// Общие сервисы, которые узел передаёт контроллерам сессии (внедрение зависимостей).
 struct SessionServices {
     ReliableMessenger& messenger;
     ITransport& transport;
@@ -19,4 +20,4 @@ struct SessionServices {
     std::function<std::optional<Endpoint>()> courseServer;
 };
 
-}
+}  // namespace snakes

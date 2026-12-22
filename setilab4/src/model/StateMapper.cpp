@@ -11,7 +11,7 @@ using proto::Coord;
 
 namespace {
 int sign(int v) { return (v > 0) - (v < 0); }
-}
+}  // namespace
 
 proto::SnakeDto StateMapper::snakeToDto(const Snake& s, const Field& field) {
     proto::SnakeDto d;
@@ -41,19 +41,20 @@ std::optional<Snake> StateMapper::snakeFromDto(const proto::SnakeDto& dto, const
     cells.push_back(cur);
     for (std::size_t i = 1; i < dto.points.size(); ++i) {
         int dx = dto.points[i].x, dy = dto.points[i].y;
-        if ((dx == 0) == (dy == 0)) return std::nullopt;
+        if ((dx == 0) == (dy == 0)) return std::nullopt;  // смещение нулевое или не осевое
         int steps = std::abs(dx) + std::abs(dy);
         if (steps > kMaxSnakeLength) return std::nullopt;
         Point unit{sign(dx), sign(dy)};
         for (int k = 0; k < steps; ++k) {
             cur = field.wrap({cur.x + unit.x, cur.y + unit.y});
-            cells.push_back(cur);
+            cells.push_back(cur);  // клетка стыка не дублируется: каждое смещение начинается со следующей клетки
             if (int(cells.size()) > kMaxSnakeLength) return std::nullopt;
         }
     }
     if (int(cells.size()) < kMinSnakeLength) return std::nullopt;
     std::set<Point> unique(cells.begin(), cells.end());
     if (unique.size() != cells.size()) return std::nullopt;  // тело само себя пересекает
+    // Голова не может смотреть в клетку шеи.
     if (field.step(cells[0], dto.headDirection) == cells[1]) return std::nullopt;
     return Snake(dto.playerId, std::move(cells), dto.headDirection);
 }
@@ -107,8 +108,7 @@ std::optional<ModelSnapshot> StateMapper::fromDto(const proto::GameStateDto& dto
     for (const auto& p : dto.players) {
         if (p.id <= 0 || p.id == std::numeric_limits<std::int32_t>::max()) return fail("некорректный id игрока");
         if (!ids.insert(p.id).second) return fail("повторяющийся id игрока");
-        if (p.name.empty() || p.name.size() > kMaxPlayerNameBytes || !isValidUtf8(p.name))
-            return fail("некорректное имя игрока");
+        if (p.name.empty() || p.name.size() > kMaxPlayerNameBytes) return fail("некорректное имя игрока");
         if (p.score < 0) return fail("отрицательные очки");
         Participant part;
         part.id = p.id;
@@ -135,7 +135,6 @@ std::optional<ModelSnapshot> StateMapper::fromDto(const proto::GameStateDto& dto
     }
     if (masters != 1) return fail("в игре должен быть ровно один MASTER");
     if (deputies > 1) return fail("в игре не более одного DEPUTY");
-    if (int(dto.players.size()) >= 2 && deputies != 1) return fail("при двух и более участниках нужен ровно один DEPUTY");
     if (dto.nextPlayerId <= maxId) return fail("next_player_id не выше выданных id");
 
     Field field(config.width, config.height);
@@ -176,10 +175,9 @@ bool StateMapper::validAnnouncement(const proto::GameAnnouncementDto& a) {
     if (a.gameName.empty() || a.gameName.size() > kMaxGameNameBytes) return false;
     if (!a.config.validate()) return false;
     if (int(a.players.size()) > kMaxParticipants) return false;
-    if (!isValidUtf8(a.gameName)) return false;
     for (const auto& p : a.players)
-        if (p.name.empty() || p.name.size() > kMaxPlayerNameBytes || !isValidUtf8(p.name)) return false;
+        if (p.name.empty() || p.name.size() > kMaxPlayerNameBytes) return false;
     return true;
 }
 
-}
+}  // namespace snakes

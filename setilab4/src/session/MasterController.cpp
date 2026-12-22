@@ -1,5 +1,3 @@
-#include <limits>
-#include "core/Types.hpp"
 #include "session/MasterController.hpp"
 
 #include "core/Utf8.hpp"
@@ -17,6 +15,7 @@ void MasterController::start() {
     model_.setRole(selfId_, NodeRole::Master);
     const TimePoint now = s_.clock.now();
     if (init_.origin != MasterInit::Origin::NewGame) {
+        // Смена MASTER: удаляем прежнего MASTER и его змейку, участников без адреса — тоже.
         if (init_.removeId) model_.removeParticipant(*init_.removeId);
         std::vector<std::int32_t> unreachable;
         for (const auto& [id, p] : model_.participants())
@@ -26,11 +25,13 @@ void MasterController::start() {
         for (const auto& [id, p] : model_.participants())
             if (id != selfId_) s_.messenger.watch(p.endpoint, id);
         ensureDeputy();
-        publishChange(true);
+        publishChange(true);  // NodeRoleChange(sender_role=MASTER) всем + новый StateMsg
     }
     nextTick_ = now + Millis(model_.config().stateDelayMs);
     announce();
 }
+
+// ------------------------------------------------------------------ входящие
 
 const Participant* MasterController::authenticate(const Endpoint& from, const GameMessage& m) const {
     if (!m.gameName || *m.gameName != model_.name()) return nullptr;
@@ -42,24 +43,22 @@ const Participant* MasterController::authenticate(const Endpoint& from, const Ga
 }
 
 void MasterController::onMessage(const Endpoint& from, const GameMessage& m) {
-    if (!m.gameName || *m.gameName != model_.name()) return;
+    if (!m.gameName || *m.gameName != model_.name()) return;  // чужая игра
     if (leavePhase_ != LeavePhase::None) {
         if (m.is<AckMsg>()) handleAck(from, m);
         return;
     }
     const Participant* member = authenticate(from, m);
-
-    if (m.is<AckMsg>()) {
-        if (member) handleAck(from, m);
-        return;
-    }
     if (member) s_.messenger.noteHeard(from);
+
+    if (m.is<AckMsg>()) { if (member) handleAck(from, m); return; }
     if (m.is<JoinMsg>()) { handleJoin(from, m); return; }
     if (!requiresAck(m.body)) return;
 
+    // Дедупликация идёт до проверки членства: повтор Leave после удаления получает прежний ACK.
     if (s_.messenger.admit(from, m.msgSeq) != ReliableMessenger::Admission::Fresh) return;
-    if (!member) return;
-    Participant copy = *member;
+    if (!member) return;  // неверный endpoint/ID: состояние не меняется, окно не продвигается
+    Participant copy = *member;  // member может быть удалён внутри обработчика
 
     if (m.is<PingMsg>()) {
         s_.messenger.ack(from, m.msgSeq, copy.id);
@@ -70,23 +69,19 @@ void MasterController::onMessage(const Endpoint& from, const GameMessage& m) {
     } else if (m.is<LeaveMsg>()) {
         handleLeave(copy, from, m);
     }
+    // State, NodeRoleChange, Error от участников MASTER не нужны: без ACK и без эффекта
 }
 
 void MasterController::handleAck(const Endpoint& from, const GameMessage& m) {
     auto acked = s_.messenger.onAck(from, m.msgSeq);
-    if (!acked) return;
-    s_.messenger.noteHeard(from);
-    if (leavePhase_ == LeavePhase::None) return;
+    if (!acked || leavePhase_ == LeavePhase::None) return;
     if (from == leaveDeputy_ && acked->msgSeq == leaveSeq_) {
         if (leavePhase_ == LeavePhase::SendingState) {
-            if (model_.stateOrder() >= std::numeric_limits<std::int32_t>::max()) {
-                host_.finish("Исчерпан диапазон state_order: игра завершена", true);
-                return;
-            }
+            // Заместитель получил актуальный State; теперь передаём ему управление.
             NodeRoleChangeMsg nrc;
             nrc.senderRole = NodeRole::Normal;
             nrc.receiverRole = NodeRole::Master;
-            nrc.stateOrder = model_.stateOrder() + 1;
+            nrc.stateOrder = model_.stateOrder() + 1;  // номер следующего состояния нового MASTER
             const Participant* dep = model_.findByEndpoint(from);
             leaveSeq_ = s_.messenger.sendRequest(from, dep ? std::optional<std::int32_t>(dep->id) : std::nullopt, nrc);
             leavePhase_ = LeavePhase::SendingRole;
@@ -101,6 +96,7 @@ void MasterController::handleJoin(const Endpoint& from, const GameMessage& m) {
     if (j.gameName != model_.name() || *m.gameName != model_.name()) return;
     if (s_.messenger.admit(from, m.msgSeq) != ReliableMessenger::Admission::Fresh) return;
 
+    // Повторный Join уже подключённого endpoint возвращает существующий ID без новой змейки.
     if (const Participant* existing = model_.findByEndpoint(from)) {
         s_.messenger.ack(from, m.msgSeq, existing->id);
         sendStateTo(*existing);
@@ -129,7 +125,7 @@ void MasterController::handleJoin(const Endpoint& from, const GameMessage& m) {
             s_.messenger.reject(from, m.msgSeq, std::nullopt, "Исчерпан диапазон идентификаторов игроков");
             return;
     }
-    s_.messenger.ack(from, m.msgSeq, res.id);
+    s_.messenger.ack(from, m.msgSeq, res.id);  // ACK с выданным ID, затем состояние
     s_.messenger.watch(from, res.id);
     ensureDeputy();
     publishChange();
@@ -137,19 +133,18 @@ void MasterController::handleJoin(const Endpoint& from, const GameMessage& m) {
 
 void MasterController::handleSteer(const Participant& p, const GameMessage& m) {
     std::int64_t& last = lastSteerSeq_[p.id];
-    if (m.msgSeq > last) {
-        if (p.status == PlayerStatus::Playing) {
-            if (model_.steer(p.id, m.as<SteerMsg>().direction)) last = m.msgSeq;
-        } else {
-            last = m.msgSeq;
-        }
+    const bool fresh = m.msgSeq > last;
+    if (fresh) {
+        last = m.msgSeq;
+        // Допустимая команда запоминается до расчёта хода; недопустимая не отменяет предыдущую.
+        if (p.status == PlayerStatus::Playing) model_.steer(p.id, m.as<SteerMsg>().direction);
     }
-    s_.messenger.ack(Endpoint(p.endpoint), m.msgSeq, p.id);
+    s_.messenger.ack(Endpoint(p.endpoint), m.msgSeq, p.id);  // устаревшая команда подтверждается без применения
 }
 
 void MasterController::handleStatusChange(const Participant& p, const Endpoint& from, const GameMessage& m) {
     std::int64_t& last = lastStatusSeq_[p.id];
-    if (m.msgSeq <= last) {
+    if (m.msgSeq < last) {  // запоздавший запрос не отменяет более новый
         s_.messenger.ack(from, m.msgSeq, p.id);
         return;
     }
@@ -161,7 +156,7 @@ void MasterController::handleStatusChange(const Participant& p, const Endpoint& 
             break;
         case StatusChangeResult::Unchanged:
             s_.messenger.ack(from, m.msgSeq, p.id);
-            if (const Participant* cur = model_.find(p.id)) sendStateTo(*cur);
+            if (const Participant* cur = model_.find(p.id)) sendStateTo(*cur);  // актуальный State без роста state_order
             break;
         case StatusChangeResult::NoRoomForSnake:
             s_.messenger.reject(from, m.msgSeq, p.id,
@@ -181,15 +176,15 @@ void MasterController::onDiscover(const Endpoint& from) {
     s_.messenger.sendDatagram(from, announcementMsg());
 }
 
+// ------------------------------------------------------------------ состояние и рассылка
+
 void MasterController::removeMember(std::int32_t id) {
     const Participant* p = model_.find(id);
     if (!p || id == selfId_) return;
     const Endpoint ep = p->endpoint;
     model_.removeParticipant(id);
     lastSteerSeq_.erase(id);
-    lastStatusSeq_.erase(id);
-    s_.messenger.unwatch(ep);
-    s_.messenger.dropPending(ep);
+    s_.messenger.unwatch(ep);  // повторы прекращаются
     if (deputyNotice_ == id) deputyNotice_.reset();
     ensureDeputy();
     publishChange();
@@ -198,7 +193,7 @@ void MasterController::removeMember(std::int32_t id) {
 void MasterController::ensureDeputy() {
     if (model_.findByRole(NodeRole::Deputy)) return;
     for (const auto& [id, p] : model_.participants()) {
-        if (p.role == NodeRole::Normal) {
+        if (p.role == NodeRole::Normal) {  // подходит любой NORMAL, включая наблюдателей
             model_.setRole(id, NodeRole::Deputy);
             deputyNotice_ = id;
             return;
@@ -252,12 +247,15 @@ AnnouncementMsg MasterController::announcementMsg() const {
 void MasterController::announce() {
     lastAnnounce_ = s_.clock.now();
     s_.messenger.multicast(announcementMsg());
+    if (inviteServer_) {
+        if (auto server = s_.courseServer()) s_.messenger.sendDatagram(*server, announcementMsg());
+    }
 }
 
 void MasterController::onTick() {
     const TimePoint now = s_.clock.now();
     if (leavePhase_ != LeavePhase::None) {
-        if (now >= leaveDeadline_) finishLeave();
+        if (now >= leaveDeadline_) finishLeave();  // связь неисправна: выходим, дальше обычный failover
         return;
     }
     for (const Endpoint& lost : s_.messenger.lostPeers()) {
@@ -267,13 +265,15 @@ void MasterController::onTick() {
     }
     const Millis delay(model_.config().stateDelayMs);
     int guard = 0;
-    while (now >= nextTick_ && guard++ < 16) {
+    while (now >= nextTick_ && guard++ < 4) {
         doStep();
-        nextTick_ += delay;
+        nextTick_ += delay;  // изменения между ходами расписание не сдвигают
     }
-    if (now >= nextTick_) nextTick_ = now + delay;
-    if (!lastAnnounce_ || now - *lastAnnounce_ >= Millis(timing::kAnnouncementPeriodMs)) announce();
+    if (now >= nextTick_) nextTick_ = now + delay;  // сильное отставание (например, пауза процесса)
+    if (!lastAnnounce_ || now - *lastAnnounce_ >= Millis(1000)) announce();
 }
+
+// ------------------------------------------------------------------ команды пользователя
 
 void MasterController::steer(Direction d) {
     if (leavePhase_ != LeavePhase::None) return;
@@ -294,18 +294,9 @@ void MasterController::requestStatus(PlayerStatus st) {
 }
 
 void MasterController::toggleRobotInvite() {
-    if (!model_.hasFreeParticipantSlot()) {
-        host_.notify("Нет свободных мест (максимум 6 участников)", true);
-        return;
-    }
-    auto server = s_.courseServer();
-    if (!server) {
-        host_.notify("Адрес сервера курса ещё не известен (подождите Discover)", true);
-        return;
-    }
-    s_.messenger.sendDatagram(*server, announcementMsg());
-    const int free = limits::kMaxParticipants - int(model_.participants().size());
-    host_.notify("Приглашение робота отправлено (свободно мест: " + std::to_string(free) + "). Можно нажать R ещё раз.", false);
+    inviteServer_ = !inviteServer_;
+    host_.notify(inviteServer_ ? "Игра отправляется серверу курса: ждите робота" : "Приглашение робота отключено", false);
+    if (inviteServer_) announce();
 }
 
 void MasterController::leave() {
@@ -315,39 +306,21 @@ void MasterController::leave() {
         finishLeave();
         return;
     }
+    // Сначала передаём DEPUTY актуальный State и ждём ACK, затем NodeRoleChange(NORMAL -> MASTER).
     leaveDeputy_ = dep->endpoint;
     leaveSeq_ = s_.messenger.sendRequest(dep->endpoint, dep->id, StateMsg{StateMapper::toDto(model_.snapshot(), selfId_)});
     leavePhase_ = LeavePhase::SendingState;
-    leaveDeadline_ = s_.clock.now() + Millis(timing::kLeaveGraceMs);
+    leaveDeadline_ = s_.clock.now() + Millis(1000);
 }
 
 void MasterController::finishLeave() { host_.finish("Вы вышли из игры", false); }
 
-void MasterController::cheatForceStep() {
-    doStep();
-    host_.notify("cheater: принудительный ход", false);
-}
-
-void MasterController::cheatForceFood() {
-    int n = model_.forceAddFood(3);
-    if (!model_.advanceOrder()) {
-        host_.notify("CHEAT: state_order исчерпан", true);
-        return;
-    }
-    broadcastState();
-    host_.notify(n > 0 ? ("CHEAT: +"+std::to_string(n)+" еды") : "CHEAT: нет свободных клеток для еды", n == 0);
-}
-
-void MasterController::cheatUsurpMaster() {
-    host_.notify("CHEAT: вы уже MASTER", false);
-}
-
 std::optional<SessionView> MasterController::view() const {
     SessionView v = buildView(model_, selfId_);
     v.leaving = leavePhase_ != LeavePhase::None;
-    v.inviteRobotActive = false;
-    v.canInviteRobot = model_.hasFreeParticipantSlot();
+    v.inviteRobotActive = inviteServer_;
+    v.canInviteRobot = true;
     return v;
 }
 
-}
+}  // namespace snakes

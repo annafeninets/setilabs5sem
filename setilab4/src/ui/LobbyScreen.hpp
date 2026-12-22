@@ -7,6 +7,7 @@
 
 namespace snakes::ui {
 
+// Единый список игр (LAN + сервер курса), создание и присоединение. Обновляется без блокировки.
 class LobbyScreen final : public Screen {
 public:
     explicit LobbyScreen(UiContext& ctx) : ctx_(ctx) {}
@@ -24,4 +25,4 @@ private:
     std::size_t selected_ = 0;
 };
 
-}
+}  // namespace snakes::ui

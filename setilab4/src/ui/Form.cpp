@@ -17,7 +17,7 @@ void Form::handleKey(const Key& k) {
         return;
     }
     switch (k.code) {
-        case 27: closed_ = true; return;
+        case 27: closed_ = true; return;  // Esc — отмена
         case '\t': current_ = (current_ + 1) % fields_.size(); return;
         case '\n': case '\r':
             if (current_ + 1 < fields_.size()) { ++current_; return; }
@@ -46,4 +46,4 @@ void Form::draw() {
     if (!error_.empty()) put(y0 + 4 + int(fields_.size()) * 2, x0, error_, COLOR_PAIR(kPairBad) | A_BOLD, w);
 }
 
-}
+}  // namespace snakes::ui

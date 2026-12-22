@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 
+#include "core/Types.hpp"
 #include "core/Utf8.hpp"
 
 namespace snakes {
@@ -42,12 +43,8 @@ std::int64_t ReliableMessenger::allocSeq() {
 
 std::string ReliableMessenger::encodeChecked(const GameMessage& m) const {
     std::string bytes = Codec::encode(m);
-    const std::size_t limit = transport_.maxDatagramBytes();
-    if (bytes.size() > limit) {
-        throw ProtocolError(
-            "сообщение " + std::to_string(bytes.size()) + " байт не влезает в MTU "
-            + std::to_string(transport_.pathMtu()) + " (макс. UDP payload "
-            + std::to_string(limit) + " байт). При малом MTU у MASTER State не уходит.");
+    if (bytes.size() > kMaxDatagramBytes) {
+        throw ProtocolError("сообщение превышает 1200 байт (" + std::to_string(bytes.size()) + ")");
     }
     return bytes;
 }
@@ -267,12 +264,26 @@ void ReliableMessenger::retarget(const Endpoint& from, const Endpoint& to, std::
     auto& dest = pending_[to];
     for (auto& [seq, p] : moved) {
         if (p.msg.is<PingMsg>()) continue;
+        if (dest.size() >= params_.maxPendingPerPeer) {
+            bool freed = false;
+            for (auto it = dest.begin(); it != dest.end(); ++it) {
+                if (isDroppable(it->second.msg)) {
+                    dest.erase(it);
+                    freed = true;
+                    break;
+                }
+            }
+            if (!freed && isDroppable(p.msg)) continue;
+            if (!freed) continue;
+        }
+        if (dest.size() >= params_.maxPendingPerPeer) continue;
         p.msg.receiverId = newReceiverId;
         p.bytes = encodeChecked(p.msg);
         p.lastSent = clock_.now();
         transmit(to, p.bytes);
         dest[seq] = std::move(p);
     }
+    if (dest.empty()) pending_.erase(to);
 }
 
 bool ReliableMessenger::hasPending(const Endpoint& ep, std::int64_t seq) const {
