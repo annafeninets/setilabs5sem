@@ -97,7 +97,16 @@ void JoiningController::onMessage(const Endpoint& from, const GameMessage& m) {
             if (!acked_) {
                 bool known = false;
                 for (const auto& p : st.players) {
-                    if (p.id == *m.receiverId) { known = true; break; }
+                    if (p.id != *m.receiverId) continue;
+                    if (p.ipAddress && p.port && *p.port >= 1 && *p.port <= 65535) {
+                        if (auto ip = Endpoint::parseIp(*p.ipAddress)) {
+                            Endpoint claimed{*ip, static_cast<std::uint16_t>(*p.port)};
+                            if (s_.transport.isSelf(claimed)) known = true;
+                        }
+                    } else {
+                        known = true;
+                    }
+                    break;
                 }
                 if (!known) return;
             }
@@ -135,7 +144,6 @@ void JoiningController::tryComplete() {
     std::string why;
     auto snap = StateMapper::fromDto(*buffered_, t_.gameName, *t_.config, t_.master, &why);
     if (!snap) {
-        host_.notify("State от ведущего отклонён: " + why + " (ждём следующий)", true);
         buffered_.reset();
         bufferedReceiver_.reset();
         return;
@@ -158,7 +166,7 @@ void JoiningController::onTick() {
         return;
     }
     if (acked_) {
-        // #21: peer timeout applies while waiting for config as well as after
+        // #21: 1s peer timeout while waiting for config too
         if (now - lastHeard_ >= Millis(timing::kPeerTimeoutMs)) {
             fail("Ведущий недоступен");
             return;

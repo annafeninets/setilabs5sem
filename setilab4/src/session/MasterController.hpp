@@ -7,9 +7,6 @@
 
 namespace snakes {
 
-// Роль MASTER: единственный, кто считает состояние игры и рассылает его всем участникам.
-// Принимает Join/Steer/PlayerStatusChange/Leave/Ping, назначает DEPUTY, объявляет игру в сети,
-// удаляет потерянных участников и добровольно передаёт управление заместителю при выходе.
 class MasterController final : public ISessionController {
 public:
     MasterController(SessionServices& services, ISessionHost& host, MasterInit init);
@@ -22,6 +19,9 @@ public:
     void requestStatus(PlayerStatus s) override;
     void leave() override;
     void toggleRobotInvite() override;
+    void cheatForceStep() override;
+    void cheatForceFood() override;
+    void cheatUsurpMaster() override;
     std::optional<SessionView> view() const override;
     std::string describe() const override { return "MASTER"; }
 
@@ -35,7 +35,6 @@ private:
 
     void removeMember(std::int32_t id);
     void ensureDeputy();
-    // Новый номер состояния + уведомления + рассылка всем участникам.
     void publishChange(bool announceMastership = false);
     void broadcastState();
     void sendStateTo(const Participant& p);
@@ -54,9 +53,7 @@ private:
     std::map<std::int32_t, std::int64_t> lastSteerSeq_;
     std::map<std::int32_t, std::int64_t> lastStatusSeq_;
     std::optional<std::int32_t> deputyNotice_;
-    bool inviteServer_ = false;
 
-    // Добровольный выход MASTER: State -> ACK, NodeRoleChange -> ACK, но не дольше тайм-аута связи.
     enum class LeavePhase { None, SendingState, SendingRole };
     LeavePhase leavePhase_ = LeavePhase::None;
     std::int64_t leaveSeq_ = -1;
@@ -64,4 +61,4 @@ private:
     TimePoint leaveDeadline_;
 };
 
-}  // namespace snakes
+}

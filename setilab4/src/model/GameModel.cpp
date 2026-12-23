@@ -58,11 +58,10 @@ void GameModel::addScore(std::int32_t id, int delta) {
     it->second.score = std::int32_t(std::min<std::int64_t>(v, std::numeric_limits<std::int32_t>::max()));
 }
 
-// ---------------------------------------------------------------- появление змейки
 
 namespace {
 struct SpawnPlan { Point head; Point tail; Direction dir; };
-}  // namespace
+}
 
 static bool findSpawn(const Field& field, const std::map<std::int32_t, Snake>& snakes, const std::set<Point>& foods,
                       IRandom& rng, SpawnPlan& out) {
@@ -88,7 +87,7 @@ static bool findSpawn(const Field& field, const std::map<std::int32_t, Snake>& s
         for (Direction toTail : dirs) {
             Point tail = field.step(c, toTail);
             if (foods.count(tail)) continue;
-            out = {c, tail, opposite(toTail)};  // голова направлена от хвоста
+            out = {c, tail, opposite(toTail)};
             return true;
         }
     }
@@ -112,7 +111,6 @@ bool GameModel::spawnSnakeFor(std::int32_t id) {
     return true;
 }
 
-// ---------------------------------------------------------------- участники
 
 GameModel::AddResult GameModel::addParticipant(const std::string& name, const Endpoint& endpoint, PlayerType type,
                                                PlayerStatus status, NodeRole role) {
@@ -175,7 +173,22 @@ bool GameModel::advanceOrder() {
     return true;
 }
 
-// ---------------------------------------------------------------- еда
+int GameModel::forceAddFood(int count) {
+    std::vector<char> occupied(std::size_t(field_.cellCount()), 0);
+    for (const auto& [id, sn] : snakes_)
+        for (const Point& c : sn.cells()) occupied[std::size_t(field_.index(c))] = 1;
+    for (const Point& f : foods_) occupied[std::size_t(field_.index(f))] = 1;
+    std::vector<int> empty;
+    for (int i = 0; i < field_.cellCount(); ++i)
+        if (!occupied[std::size_t(i)]) empty.push_back(i);
+    rng_->shuffle(empty);
+    int added = 0;
+    for (int i = 0; i < int(empty.size()) && added < count; ++i) {
+        foods_.insert(field_.fromIndex(empty[std::size_t(i)]));
+        ++added;
+    }
+    return added;
+}
 
 void GameModel::replenishFood() {
     int need = targetFood() - int(foods_.size());
@@ -190,13 +203,10 @@ void GameModel::replenishFood() {
     for (int i = 0; i < need && i < int(empty.size()); ++i) foods_.insert(field_.fromIndex(empty[std::size_t(i)]));
 }
 
-// ---------------------------------------------------------------- ход
-
 std::vector<std::int32_t> GameModel::step() {
     struct Move { std::int32_t id; Point newHead; bool ate; };
     std::vector<Move> moves;
 
-    // 1. Все головы продвигаются; еда съедается, хвост освобождается по правилам роста.
     std::set<Point> eaten;
     for (auto& [id, sn] : snakes_) {
         Point nh = sn.nextHead(field_);
@@ -211,7 +221,6 @@ std::vector<std::int32_t> GameModel::step() {
     }
     for (const Point& p : eaten) foods_.erase(p);
 
-    // 2. Столкновения по итоговым положениям всех змеек.
     struct Occupant { std::int32_t id; bool head; };
     std::map<Point, std::vector<Occupant>> occupancy;
     for (const auto& [id, sn] : snakes_) {
@@ -236,7 +245,6 @@ std::vector<std::int32_t> GameModel::step() {
     }
     for (const auto& [id, d] : scoreDelta) addScore(id, d);
 
-    // 3. Погибшие удаляются, владельцы переходят к просмотру (сетевые роли не меняются).
     std::vector<std::int32_t> died(dead.begin(), dead.end());
     for (std::int32_t id : died) {
         snakes_.erase(id);
@@ -247,4 +255,4 @@ std::vector<std::int32_t> GameModel::step() {
     return died;
 }
 
-}  // namespace snakes
+}

@@ -42,4 +42,4 @@ std::optional<std::uint32_t> Endpoint::parseIp(const std::string& s) {
     return result;
 }
 
-}  // namespace snakes
+}

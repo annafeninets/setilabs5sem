@@ -1,5 +1,4 @@
 #pragma once
-// Объекты передачи данных (DTO), повторяющие схему snakes.proto (protocol v2).
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -29,7 +28,7 @@ struct GamePlayerDto {
 
 struct SnakeDto {
     std::int32_t playerId = 0;
-    std::vector<Coord> points;  // голова (абсолютно), затем осевые смещения
+    std::vector<Coord> points;
     Direction headDirection = Direction::Right;
 };
 
@@ -75,7 +74,6 @@ struct LeaveMsg {};
 using MessageBody = std::variant<PingMsg, SteerMsg, AckMsg, StateMsg, AnnouncementMsg, JoinMsg, ErrorMsg,
                                  NodeRoleChangeMsg, DiscoverMsg, PlayerStatusChangeMsg, LeaveMsg>;
 
-// Оболочка любого UDP-сообщения (protocol_version всегда 2 и в DTO не хранится).
 struct GameMessage {
     std::int64_t msgSeq = 0;
     std::optional<std::int32_t> senderId;
@@ -87,10 +85,9 @@ struct GameMessage {
     template <class T> const T& as() const { return std::get<T>(body); }
 };
 
-// Сообщения, которые обязаны подтверждаться ACK-ом (всё, кроме Announcement, Discover и Ack).
 inline bool requiresAck(const MessageBody& b) {
     return !std::holds_alternative<AnnouncementMsg>(b) && !std::holds_alternative<DiscoverMsg>(b) &&
            !std::holds_alternative<AckMsg>(b);
 }
 
-}  // namespace snakes::proto
+}

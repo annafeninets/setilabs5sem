@@ -1,3 +1,4 @@
+#include "core/Types.hpp"
 #include "ui/TuiApp.hpp"
 
 #include <poll.h>
@@ -41,10 +42,10 @@ int TuiApp::run() {
     auto quitDeadline = clk::now();
     for (;;) {
         pollfd fds[3] = {{transport_.gameFd(), POLLIN, 0}, {transport_.multicastFd(), POLLIN, 0}, {0, POLLIN, 0}};
-        poll(fds, 3, 20);  // не больше 20 мс: тики, повторы и перерисовка идут независимо от трафика
+        poll(fds, 3, timing::kUiPollMs);
         pumpNetwork();
         auto now = clk::now();
-        if (now - lastIfaces > std::chrono::seconds(5)) { transport_.refreshInterfaces(); lastIfaces = now; }
+        if (now - lastIfaces > std::chrono::seconds(timing::kInterfaceRefreshSec)) { transport_.refreshInterfaces(); lastIfaces = now; }
         ctx_.node.tick();
 
         bool dirty = false;
@@ -55,17 +56,17 @@ int TuiApp::run() {
             currentScreen().handleKey(k);
         }
         if (ctx_.quit && !leavingOnQuit) {
-            if (ctx_.node.inSession()) {  // при выходе из программы сначала корректно покидаем игру
+            if (ctx_.node.inSession()) {
                 ctx_.node.leave();
                 leavingOnQuit = true;
-                quitDeadline = now + std::chrono::milliseconds(1500);
+                quitDeadline = now + std::chrono::milliseconds(timing::kQuitGraceMs);
             } else {
                 return 0;
             }
         }
         if (leavingOnQuit && (!ctx_.node.inSession() || now > quitDeadline)) return 0;
 
-        if (dirty || now - lastDraw > std::chrono::milliseconds(50)) {
+        if (dirty || now - lastDraw > std::chrono::milliseconds(timing::kUiRedrawMs)) {
             lastDraw = now;
             erase();
             currentScreen().draw();
@@ -74,4 +75,4 @@ int TuiApp::run() {
     }
 }
 
-}  // namespace snakes::ui
+}

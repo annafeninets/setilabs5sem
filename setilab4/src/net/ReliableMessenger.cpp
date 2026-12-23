@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <limits>
 
-#include "core/Types.hpp"
 #include "core/Utf8.hpp"
 
 namespace snakes {
@@ -43,8 +42,12 @@ std::int64_t ReliableMessenger::allocSeq() {
 
 std::string ReliableMessenger::encodeChecked(const GameMessage& m) const {
     std::string bytes = Codec::encode(m);
-    if (bytes.size() > kMaxDatagramBytes) {
-        throw ProtocolError("сообщение превышает 1200 байт (" + std::to_string(bytes.size()) + ")");
+    const std::size_t limit = transport_.maxDatagramBytes();
+    if (bytes.size() > limit) {
+        throw ProtocolError(
+            "сообщение " + std::to_string(bytes.size()) + " байт не влезает в MTU "
+            + std::to_string(transport_.pathMtu()) + " (макс. UDP payload "
+            + std::to_string(limit) + " байт). При малом MTU у MASTER State не уходит.");
     }
     return bytes;
 }

@@ -35,7 +35,6 @@ void GameNode::guarded(const std::function<void()>& fn) {
 }
 
 void GameNode::applyTransition() {
-    // Смена контроллера происходит только после возврата из его обработчика.
     if (pending_) {
         auto make = std::move(pending_);
         pending_ = nullptr;
@@ -80,7 +79,7 @@ std::string GameNode::createGameOnServer(const std::string& gameName, const std:
     GameInfo g;
     g.name = trim(gameName);
     g.master = *server;
-    return joinGame(g, playerName, PlayerStatus::Playing);  // конфигурация придёт в Announcement
+    return joinGame(g, playerName, PlayerStatus::Playing);
 }
 
 std::string GameNode::joinGame(const GameInfo& game, const std::string& playerName, PlayerStatus status) {
@@ -93,7 +92,7 @@ std::string GameNode::joinGame(const GameInfo& game, const std::string& playerNa
     t.master = game.master;
     t.playerName = player;
     t.status = status;
-    if (game.config.validate() && game.participants > 0) t.config = game.config;  // известна из анонса
+    if (game.config.validate() && game.participants > 0) t.config = game.config;
     currentGame_ = game.name;
     currentMaster_ = game.master;
     clearNotice();
@@ -106,15 +105,21 @@ void GameNode::steer(Direction d) { if (controller_) guarded([&] { controller_->
 void GameNode::requestStatus(PlayerStatus s) { if (controller_) guarded([&] { controller_->requestStatus(s); }); }
 void GameNode::leave() { if (controller_) guarded([&] { controller_->leave(); }); }
 void GameNode::toggleRobotInvite() { if (controller_) guarded([&] { controller_->toggleRobotInvite(); }); }
+void GameNode::cheatForceStep() { if (controller_) guarded([&] { controller_->cheatForceStep(); }); }
+void GameNode::cheatForceFood() { if (controller_) guarded([&] { controller_->cheatForceFood(); }); }
+void GameNode::cheatUsurpMaster() { if (controller_) guarded([&] { controller_->cheatUsurpMaster(); }); }
 
 void GameNode::onDatagram(const Endpoint& from, const std::string& data, bool viaMulticast) {
     auto msg = Codec::decode(data);
-    if (!msg) return;  // мусор, чужая версия, превышение размера — игнорируем
+    if (!msg) return;
     guarded([&] {
         if (msg->is<AnnouncementMsg>()) {
+            // Анонсы с разных интерфейсов одного узла (multicast loop) имеют разные source IP.
+            // Для «своих» пакетов канонизируем endpoint, иначе в списке появляются дубли.
+            Endpoint masterKey = transport_.isSelf(from) ? transport_.localEndpoint() : from;
             for (const auto& g : msg->as<AnnouncementMsg>().games) {
                 if (!StateMapper::validAnnouncement(g)) continue;
-                discovery_.onAnnouncement(from, g);
+                discovery_.onAnnouncement(masterKey, g);
                 if (controller_) controller_->onAnnouncement(from, g);
             }
         } else if (msg->is<DiscoverMsg>()) {
@@ -133,7 +138,14 @@ void GameNode::tick() {
     });
 }
 
-std::optional<SessionView> GameNode::view() const { return controller_ ? controller_->view() : std::nullopt; }
+std::optional<SessionView> GameNode::view() const {
+    if (!controller_) return std::nullopt;
+    auto v = controller_->view();
+    if (!v) return std::nullopt;
+    v->pathMtu = transport_.pathMtu();
+    v->maxPacketBytes = transport_.maxDatagramBytes();
+    return v;
+}
 
 bool GameNode::isCurrentGame(const GameInfo& g) const {
     return controller_ && g.name == currentGame_ && (transport_.isSelf(g.master) || g.master == currentMaster_);
@@ -159,4 +171,4 @@ void GameNode::becomeMaster(MasterInit init) {
     };
 }
 
-}  // namespace snakes
+}

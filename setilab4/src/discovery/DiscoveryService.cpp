@@ -1,3 +1,4 @@
+#include "core/Types.hpp"
 #include "discovery/DiscoveryService.hpp"
 
 namespace snakes {
@@ -5,9 +6,9 @@ namespace snakes {
 void DiscoveryService::tick() {
     catalog_.prune();
     const TimePoint now = clock_.now();
-    if (lastDiscover_ && now - *lastDiscover_ < Millis(1000)) return;
+    if (lastDiscover_ && now - *lastDiscover_ < Millis(timing::kDiscoverPeriodMs)) return;
     auto server = server_();
-    if (!server) return;  // DNS ещё не разрешён
+    if (!server) return;
     lastDiscover_ = now;
     messenger_.sendDatagram(*server, proto::DiscoverMsg{});
 }
@@ -20,11 +21,11 @@ void DiscoveryService::onAnnouncement(const Endpoint& from, const proto::GameAnn
 }
 
 bool DiscoveryService::serverAlive() const {
-    return lastServerHeard_ && clock_.now() - *lastServerHeard_ < Millis(5000);
+    return lastServerHeard_ && clock_.now() - *lastServerHeard_ < Millis(timing::kServerHeardWindowMs);
 }
 
 bool DiscoveryService::localAlive() const {
-    return lastLocalHeard_ && clock_.now() - *lastLocalHeard_ < Millis(5000);
+    return lastLocalHeard_ && clock_.now() - *lastLocalHeard_ < Millis(timing::kServerHeardWindowMs);
 }
 
-}  // namespace snakes
+}

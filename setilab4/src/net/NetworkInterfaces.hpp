@@ -1,16 +1,20 @@
 #pragma once
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace snakes {
 
-struct LocalInterface {
-    std::uint32_t ip;  // host byte order
-    bool multicast;
-    bool loopback;
-};
+    struct LocalInterface {
+        std::uint32_t ip = 0;
+        bool multicast = false;
+        bool loopback = false;
+        int mtu = 1500;
+        std::string name;
+    };
 
-// Все IPv4-адреса интерфейсов, которые подняты (IFF_UP).
-std::vector<LocalInterface> listLocalInterfaces();
+    std::vector<LocalInterface> listLocalInterfaces();
+    int minUsableMtu();
+    std::size_t maxUdpPayloadForMtu(int mtu);
 
-}  // namespace snakes
+}

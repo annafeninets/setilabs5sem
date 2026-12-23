@@ -1,5 +1,4 @@
 #pragma once
-// Мини-фреймворк тестов и симулятор сети (потери, дубли, перестановки) на ручных часах.
 #include <functional>
 #include <iostream>
 #include <map>
@@ -65,8 +64,7 @@ public:
     std::unique_ptr<GameNode> node;
 };
 
-// Прокрутить виртуальное время на ms миллисекунд шагами по 10 мс.
 void run(SimNet& net, std::vector<SimNode*> nodes, int ms);
 std::optional<SessionView> viewOf(SimNode& n);
 
-}  // namespace testkit
+}

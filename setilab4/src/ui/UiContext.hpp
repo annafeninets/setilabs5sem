@@ -8,13 +8,13 @@
 
 namespace snakes::ui {
 
-// Всё, что экранам нужно от приложения.
 struct UiContext {
     GameNode& node;
     DiscoveryService& discovery;
     std::function<bool()> multicastAvailable;
-    std::string playerName;  // последнее введённое имя
+    std::string playerName;
     bool quit = false;
+    bool cheaterMode = false;   // toggle ~ in game
 };
 
 }  // namespace snakes::ui

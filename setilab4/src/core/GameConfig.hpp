@@ -1,25 +1,29 @@
 #pragma once
 #include <string>
 
+#include "core/Types.hpp"
+
 namespace snakes {
 
-// Неизменяемые параметры игры. Значения по умолчанию совпадают со схемой .proto.
 struct GameConfig {
-    int width = 40;
-    int height = 30;
-    int foodStatic = 1;
-    int stateDelayMs = 1000;
+    int width = limits::kDefaultWidth;
+    int height = limits::kDefaultHeight;
+    int foodStatic = limits::kDefaultFoodStatic;
+    int stateDelayMs = limits::kDefaultStateDelayMs;
 
-    // Проверка диапазонов (protobuf их не проверяет). При ошибке возвращает false и пишет причину.
     bool validate(std::string* why = nullptr) const {
         auto fail = [&](const char* m) {
             if (why) *why = m;
             return false;
         };
-        if (width < 10 || width > 100) return fail("ширина поля должна быть от 10 до 100");
-        if (height < 10 || height > 100) return fail("высота поля должна быть от 10 до 100");
-        if (foodStatic < 0 || foodStatic > 10) return fail("запас еды должен быть от 0 до 10");
-        if (stateDelayMs < 100 || stateDelayMs > 3000) return fail("интервал хода должен быть от 100 до 3000 мс");
+        if (width < limits::kFieldMin || width > limits::kFieldMax)
+            return fail("ширина поля должна быть от 10 до 100");
+        if (height < limits::kFieldMin || height > limits::kFieldMax)
+            return fail("высота поля должна быть от 10 до 100");
+        if (foodStatic < limits::kFoodStaticMin || foodStatic > limits::kFoodStaticMax)
+            return fail("запас еды должен быть от 0 до 10");
+        if (stateDelayMs < limits::kStateDelayMinMs || stateDelayMs > limits::kStateDelayMaxMs)
+            return fail("интервал хода должен быть от 100 до 3000 мс");
         return true;
     }
 };

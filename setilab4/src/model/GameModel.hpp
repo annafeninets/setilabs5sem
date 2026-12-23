@@ -1,5 +1,4 @@
 #pragma once
-// Авторитетная модель игры: правила поля, змеек, еды, очков и участников. Не знает о сети.
 #include <map>
 #include <set>
 #include <string>
@@ -13,7 +12,6 @@
 
 namespace snakes {
 
-// Плоский снимок состояния (для передачи по сети и восстановления у заместителя).
 struct ModelSnapshot {
     std::string gameName;
     GameConfig config;
@@ -33,7 +31,6 @@ public:
     static GameModel fromSnapshot(const ModelSnapshot& s, IRandom& rng);
     ModelSnapshot snapshot() const;
 
-    // --- чтение ---
     const std::string& name() const { return name_; }
     const GameConfig& config() const { return config_; }
     const Field& field() const { return field_; }
@@ -47,13 +44,10 @@ public:
     const Participant* findByEndpoint(const Endpoint& ep) const;
     const Snake* snakeOf(std::int32_t id) const;
     int targetFood() const { return config_.foodStatic + int(snakes_.size()); }
-    // Есть ли место для ещё одной змейки (квадрат 5x5 без чужих змеек и еды в стартовых клетках).
     bool canSpawnSnake() const;
-    // Можно ли сейчас принять нового игрока (PLAYING): есть место и лимиты не исчерпаны.
     bool canAcceptPlayer() const;
     bool hasFreeParticipantSlot() const { return int(participants_.size()) < kMaxParticipants; }
 
-    // --- команды (выполняет только MASTER) ---
     struct AddResult { JoinFailure failure = JoinFailure::None; std::int32_t id = 0; };
     AddResult addParticipant(const std::string& name, const Endpoint& endpoint, PlayerType type,
                              PlayerStatus status, NodeRole role);
@@ -61,10 +55,9 @@ public:
     StatusChangeResult changeStatus(std::int32_t id, PlayerStatus status);
     bool steer(std::int32_t id, Direction d);
     void setRole(std::int32_t id, NodeRole role);
-    // Один ход всех змеек. Возвращает идентификаторы погибших игроков.
     std::vector<std::int32_t> step();
     void replenishFood();
-    // Следующий номер состояния; false, если диапазон исчерпан (игра должна завершиться).
+    int forceAddFood(int count = 3);
     bool advanceOrder();
     void setStateOrder(std::int32_t v) { stateOrder_ = v; }
 
@@ -83,4 +76,4 @@ private:
     std::int32_t nextPlayerId_ = 1;
 };
 
-}  // namespace snakes
+}

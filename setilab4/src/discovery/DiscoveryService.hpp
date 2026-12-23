@@ -8,8 +8,6 @@
 
 namespace snakes {
 
-// Поиск игр: раз в 1000 мс шлёт DiscoverMsg на сервер курса из игрового сокета и принимает анонсы
-// (multicast и unicast). Недоступность любого источника не мешает второму.
 class DiscoveryService {
 public:
     using ServerProvider = std::function<std::optional<Endpoint>()>;
@@ -20,7 +18,6 @@ public:
     void tick();
     void onAnnouncement(const Endpoint& from, const proto::GameAnnouncementDto& game);
     std::optional<Endpoint> serverEndpoint() const { return server_(); }
-    // Приходили ли анонсы с сервера за последние 5 секунд.
     bool serverAlive() const;
     bool localAlive() const;
 
@@ -34,4 +31,4 @@ private:
     std::optional<TimePoint> lastLocalHeard_;
 };
 
-}  // namespace snakes
+}

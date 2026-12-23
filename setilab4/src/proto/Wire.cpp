@@ -89,8 +89,8 @@ bool Reader::next(Field& f) {
             return true;
         }
         default:
-            return ok_ = false;  // группы и неизвестные типы не поддерживаются
+            return ok_ = false;
     }
 }
 
-}  // namespace snakes::wire
+}

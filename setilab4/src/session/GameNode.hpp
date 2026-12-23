@@ -1,6 +1,4 @@
 #pragma once
-// Фасад приложения для интерфейса: создать/найти/присоединиться/играть/смотреть/выйти.
-// Держит текущий контроллер сессии и меняет его при смене роли (Join -> NORMAL/DEPUTY -> MASTER).
 #include <deque>
 #include <functional>
 #include <memory>
@@ -23,26 +21,26 @@ public:
     GameNode(ReliableMessenger& messenger, ITransport& transport, const IClock& clock, IRandom& rng,
              GameCatalog& catalog, DiscoveryService& discovery, std::function<std::optional<Endpoint>()> courseServer);
 
-    // ---- команды пользователя ----
-    // Возвращает текст ошибки валидации или пустую строку.
-    std::string createGame(const NewGameParams& p);                      // я — MASTER
+    std::string createGame(const NewGameParams& p);
     std::string createGameOnServer(const std::string& gameName, const std::string& playerName);
     std::string joinGame(const GameInfo& game, const std::string& playerName, PlayerStatus status);
     void steer(Direction d);
     void requestStatus(PlayerStatus s);
-    void leave();                  // полный выход (не то же самое, что «смотреть»)
+    void leave();
     void toggleRobotInvite();
+    void cheatForceStep();
+    void cheatForceFood();
+    void cheatUsurpMaster();
 
-    // ---- вход событий ----
     void onDatagram(const Endpoint& from, const std::string& data, bool viaMulticast);
     void tick();
 
-    // ---- состояние для интерфейса ----
     bool inSession() const { return controller_ != nullptr; }
     bool connecting() const { return controller_ && controller_->connecting(); }
     std::optional<SessionView> view() const;
+    int pathMtu() const { return transport_.pathMtu(); }
+    std::size_t maxPacketBytes() const { return transport_.maxDatagramBytes(); }
     std::string roleName() const { return controller_ ? controller_->describe() : "-"; }
-    // Последнее сообщение для пользователя (ошибка или информация); очищается через clearNotice().
     const std::string& notice() const { return notice_; }
     bool noticeIsError() const { return noticeError_; }
     void clearNotice() { notice_.clear(); }
@@ -50,7 +48,6 @@ public:
     bool isCurrentGame(const GameInfo& g) const;
     const std::string& currentGameName() const { return currentGame_; }
 
-    // ---- ISessionHost ----
     void notify(const std::string& text, bool error) override;
     void finish(const std::string& reason, bool error) override;
     void becomeReplica(ReplicaInit init) override;
@@ -70,7 +67,7 @@ private:
     SessionServices services_;
 
     std::unique_ptr<ISessionController> controller_;
-    std::function<std::unique_ptr<ISessionController>()> pending_;  // отложенная смена контроллера
+    std::function<std::unique_ptr<ISessionController>()> pending_;
     std::optional<std::pair<std::string, bool>> pendingFinish_;
     std::string notice_;
     bool noticeError_ = false;
@@ -78,4 +75,4 @@ private:
     Endpoint currentMaster_;
 };
 
-}  // namespace snakes
+}

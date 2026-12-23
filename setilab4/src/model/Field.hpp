@@ -3,7 +3,6 @@
 
 namespace snakes {
 
-// Геометрия поля: дискретный тор (противоположные края замкнуты).
 class Field {
 public:
     Field() = default;
@@ -21,7 +20,6 @@ public:
     int index(Point p) const { Point q = wrap(p); return q.y * w_ + q.x; }
     Point fromIndex(int i) const { return {i % w_, i / w_}; }
 
-    // Кратчайшее смещение между соседними клетками (-1, 0 или 1 по каждой оси), с учётом замыкания.
     Point neighbourDelta(Point from, Point to) const {
         return {unwrapDelta(to.x - from.x, w_), unwrapDelta(to.y - from.y, h_)};
     }
@@ -37,4 +35,4 @@ private:
     int h_ = 30;
 };
 
-}  // namespace snakes
+}

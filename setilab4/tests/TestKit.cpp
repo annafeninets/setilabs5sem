@@ -11,7 +11,7 @@ void SimNet::send(const Endpoint& from, const Endpoint& to, const std::string& d
     if (randomPercent() < int(loss * 1000)) { ++dropped; return; }
     int copies = (randomPercent() < int(dup * 1000)) ? 2 : 1;
     for (int i = 0; i < copies; ++i) {
-        int jitter = maxJitterMs ? rng.nextInt(maxJitterMs + 1) : 0;  // разные задержки дают перестановки
+        int jitter = maxJitterMs ? rng.nextInt(maxJitterMs + 1) : 0;
         queue.emplace(clock.now() + Millis(1 + jitter), Packet{clock.now(), from, to, data, false});
     }
 }
@@ -49,4 +49,4 @@ void run(SimNet& net, std::vector<SimNode*> nodes, int ms) {
 
 std::optional<SessionView> viewOf(SimNode& n) { return n.node->view(); }
 
-}  // namespace testkit
+}

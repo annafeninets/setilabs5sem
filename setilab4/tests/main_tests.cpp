@@ -9,7 +9,6 @@ using namespace testkit;
 using namespace snakes;
 using namespace snakes::proto;
 
-// ----------------------------------------------------------------------------- кодек
 
 static GameMessage envelopeMax() {
     GameMessage m;
@@ -61,19 +60,19 @@ TEST(codec_max_state_is_1145_bytes) {
 }
 
 TEST(codec_rejects_bad_input) {
-    CHECK(!Codec::decode(std::string("\x08\x01\x12\x00", 4)));  // нет protocol_version
+    CHECK(!Codec::decode(std::string("\x08\x01\x12\x00", 4)));
     GameMessage m;
     m.msgSeq = 5;
     m.gameName = "x";
     m.body = PingMsg{};
     std::string ok = Codec::encode(m);
     CHECK(Codec::decode(ok).has_value());
-    CHECK(!Codec::decode(ok.substr(0, ok.size() - 1)));       // обрезано
-    CHECK(!Codec::decode(std::string(1300, 'a')));            // больше 1200
-    std::string unknown = ok + std::string("\xA8\x06\x07", 3);  // неизвестное поле 105 varint
+    CHECK(!Codec::decode(ok.substr(0, ok.size() - 1)));
+    CHECK(!Codec::decode(std::string(1300, 'a')));
+    std::string unknown = ok + std::string("\xA8\x06\x07", 3);
     auto d = Codec::decode(unknown);
     CHECK(d.has_value());
-    CHECK(d && Codec::encode(*d) == ok);                      // неизвестные поля не копируются
+    CHECK(d && Codec::encode(*d) == ok);
 }
 
 TEST(codec_roundtrip_messages) {
@@ -107,8 +106,6 @@ TEST(endpoint_parse_strict) {
     CHECK(!Endpoint::parseIp("localhost"));
 }
 
-// ----------------------------------------------------------------------------- модель
-
 static GameModel emptyModel(MtRandom& rng, int w = 20, int h = 20, int food = 0) {
     GameConfig c;
     c.width = w; c.height = h; c.foodStatic = food; c.stateDelayMs = 1000;
@@ -137,27 +134,24 @@ TEST(model_spawn_and_food_target) {
     auto r = m.addParticipant("a", Endpoint{}, PlayerType::Human, PlayerStatus::Playing, NodeRole::Master);
     CHECK(r.failure == JoinFailure::None);
     CHECK(m.snakes().size() == 1 && m.snakes().begin()->second.length() == 2);
-    CHECK(int(m.foods().size()) == 4);  // запас 3 + 1 змейка
+    CHECK(int(m.foods().size()) == 4);
     for (int i = 0; i < 3; ++i) CHECK(m.addParticipant("x", Endpoint{}, PlayerType::Human, PlayerStatus::Playing, NodeRole::Normal).failure == JoinFailure::None);
-    CHECK(m.addParticipant("x", Endpoint{}, PlayerType::Human, PlayerStatus::Playing, NodeRole::Normal).failure != JoinFailure::None);  // 5-й игрок: змеек уже 4
+    CHECK(m.addParticipant("x", Endpoint{}, PlayerType::Human, PlayerStatus::Playing, NodeRole::Normal).failure != JoinFailure::None);
     CHECK(m.addParticipant("v", Endpoint{}, PlayerType::Human, PlayerStatus::Viewing, NodeRole::Normal).failure == JoinFailure::None);
-    CHECK(m.addParticipant("v2", Endpoint{}, PlayerType::Human, PlayerStatus::Viewing, NodeRole::Normal).failure == JoinFailure::None);  // 6-й
-    CHECK(m.addParticipant("v3", Endpoint{}, PlayerType::Human, PlayerStatus::Viewing, NodeRole::Normal).failure == JoinFailure::GameFull);  // 7-й
+    CHECK(m.addParticipant("v2", Endpoint{}, PlayerType::Human, PlayerStatus::Viewing, NodeRole::Normal).failure == JoinFailure::None);
+    CHECK(m.addParticipant("v3", Endpoint{}, PlayerType::Human, PlayerStatus::Viewing, NodeRole::Normal).failure == JoinFailure::GameFull);
 }
 
 TEST(model_head_on_and_chase) {
     MtRandom rng(2);
-    // Лоб в лоб: головы входят в одну клетку (5,5)
     GameModel m = withSnakes(rng, {{{{4, 5}, {3, 5}}, Direction::Right}, {{{6, 5}, {7, 5}}, Direction::Left}});
     auto died = m.step();
     CHECK(died.size() == 2);
-    CHECK(m.find(1)->score == 1 && m.find(2)->score == 1);  // N-1 = 1 очко каждому
+    CHECK(m.find(1)->score == 1 && m.find(2)->score == 1);
     CHECK(m.find(1)->status == PlayerStatus::Viewing);
-    // Преследование хвоста: змейка 2 освобождает хвост (5,5), змейка 1 входит в него
     GameModel c = withSnakes(rng, {{{{4, 5}, {3, 5}}, Direction::Right}, {{{6, 5}, {5, 5}}, Direction::Right}});
     died = c.step();
     CHECK(died.empty());
-    // Враг съедает еду и не освобождает хвост: преследователь погибает, владелец жертвы +1
     ModelSnapshot s = c.snapshot();
     (void)s;
     GameModel f = withSnakes(rng, {{{{4, 5}, {3, 5}}, Direction::Right}, {{{6, 5}, {5, 5}}, Direction::Right}});
@@ -166,23 +160,20 @@ TEST(model_head_on_and_chase) {
     GameModel f2 = GameModel::fromSnapshot(fs, rng);
     died = f2.step();
     CHECK(died.size() == 1 && died[0] == 1);
-    CHECK(f2.find(2)->score == 2);  // еда +1 и врезавшаяся голова +1
+    CHECK(f2.find(2)->score == 2);
     CHECK(f2.snakeOf(2)->length() == 3);
 }
 
 TEST(model_torus_wrap_and_no_reverse) {
     MtRandom rng(3);
     GameModel m = withSnakes(rng, {{{{0, 3}, {1, 3}}, Direction::Left}});
-    CHECK(!m.steer(1, Direction::Right));  // разворот в шею запрещён
+    CHECK(!m.steer(1, Direction::Right));
     m.step();
-    CHECK(m.snakeOf(1)->head() == Point({19, 3}));  // замыкание поля
-    // кодирование через границу и обратно
+    CHECK(m.snakeOf(1)->head() == Point({19, 3}));
     auto dto = StateMapper::snakeToDto(*m.snakeOf(1), m.field());
     auto back = StateMapper::snakeFromDto(dto, m.field());
     CHECK(back && back->cells() == m.snakeOf(1)->cells());
 }
-
-// ----------------------------------------------------------------------------- сеть и сессии
 
 static GameInfo infoOf(SimNode& n, const std::string& game) {
     GameInfo g;
@@ -216,7 +207,7 @@ struct World {
 };
 
 TEST(session_join_play_with_lossy_network) {
-    World w(11, 0.2, 0.2, 40);  // 20% потерь, 20% дублей, перестановки до 40 мс
+    World w(11, 0.2, 0.2, 40);
     SimNode& m = w.add(); SimNode& a = w.add(); SimNode& b = w.add();
     CHECK(m.node->createGame(params("g", "master")).empty());
     CHECK(a.node->joinGame(infoOf(m, "g"), "alice", PlayerStatus::Playing).empty());
@@ -227,12 +218,12 @@ TEST(session_join_play_with_lossy_network) {
     if (!(vm && va && vb)) return;
     CHECK(vm->players.size() == 3);
     CHECK(va->players.size() == 3 && vb->players.size() == 3);
-    CHECK(vm->snakeCount == 2);  // master + alice; bob наблюдает
+    CHECK(vm->snakeCount == 2);
     CHECK(vb->selfStatus == PlayerStatus::Viewing && va->selfStatus == PlayerStatus::Playing);
     int deputies = 0;
     for (auto& p : vm->players) deputies += p.role == NodeRole::Deputy;
     CHECK(deputies == 1);
-    CHECK(vm->stateOrder - va->stateOrder < 15);  // клиенты следуют авторитетному состоянию
+    CHECK(vm->stateOrder - va->stateOrder < 15);
     CHECK(vm->foodOnField >= vm->targetFood);
 }
 
@@ -246,7 +237,7 @@ TEST(session_status_change_and_leave) {
     a.node->requestStatus(PlayerStatus::Viewing);
     w.run(800);
     CHECK(viewOf(a) && viewOf(a)->selfStatus == PlayerStatus::Viewing && viewOf(a)->snakeCount == 1);
-    CHECK(viewOf(m) && viewOf(m)->players.size() == 2);  // остаётся участником
+    CHECK(viewOf(m) && viewOf(m)->players.size() == 2);
     a.node->requestStatus(PlayerStatus::Playing);
     w.run(800);
     CHECK(viewOf(a) && viewOf(a)->selfStatus == PlayerStatus::Playing && viewOf(a)->snakeCount == 2);
@@ -271,8 +262,8 @@ TEST(session_join_rejected_when_full) {
     SimNode& seventh = w.add();
     seventh.node->joinGame(infoOf(m, "g"), "seventh", PlayerStatus::Viewing);
     w.run(1500);
-    CHECK(!seventh.node->inSession());       // отказ: 6 участников
-    CHECK(!seventh.node->notice().empty());  // причина показана пользователю
+    CHECK(!seventh.node->inSession());
+    CHECK(!seventh.node->notice().empty());
     CHECK(viewOf(m)->players.size() == 6);
 }
 
@@ -286,19 +277,19 @@ TEST(session_master_failure_deputy_takes_over) {
     CHECK(viewOf(a) && viewOf(b));
     auto before = viewOf(a);
     int oldOrder = before->stateOrder;
-    m.alive = false;  // отказ ведущего
+    m.alive = false;
     w.run(6000);
     auto va = viewOf(a), vb = viewOf(b);
     CHECK(va && vb);
     if (!(va && vb)) return;
     int masters = (va->selfRole == NodeRole::Master) + (vb->selfRole == NodeRole::Master);
     CHECK(masters == 1);
-    CHECK(va->players.size() == 2 && vb->players.size() == 2);  // прежний MASTER удалён
+    CHECK(va->players.size() == 2 && vb->players.size() == 2);
     CHECK(va->stateOrder > oldOrder && vb->stateOrder > oldOrder);
     CHECK(std::abs(va->stateOrder - vb->stateOrder) < 15);
     int deputies = 0;
     for (auto& p : va->players) deputies += p.role == NodeRole::Deputy;
-    CHECK(deputies == 1);  // новый DEPUTY назначен
+    CHECK(deputies == 1);
     CHECK(va->gameName == "g");
 }
 
@@ -326,9 +317,9 @@ TEST(session_duplicate_join_returns_same_id) {
     JoinMsg j{PlayerType::Human, "alice", "g", PlayerStatus::Playing};
     GameMessage g; g.msgSeq = 5; g.gameName = "g"; g.body = j;
     std::string bytes = Codec::encode(g);
-    for (int i = 0; i < 3; ++i) m.node->onDatagram(a.ep, bytes, false);  // дубли одного Join
+    for (int i = 0; i < 3; ++i) m.node->onDatagram(a.ep, bytes, false);
     CHECK(viewOf(m)->players.size() == 2);
-    GameMessage g2 = g; g2.msgSeq = 9;  // новый Join того же endpoint: тот же ID, без новой змейки
+    GameMessage g2 = g; g2.msgSeq = 9;
     m.node->onDatagram(a.ep, Codec::encode(g2), false);
     CHECK(viewOf(m)->players.size() == 2 && viewOf(m)->snakeCount == 2);
 }
@@ -343,10 +334,10 @@ TEST(messenger_retransmits_and_stops_on_ack) {
     CHECK(a.messenger->hasPending(to, seq));
     int before = w.net.sent;
     for (int i = 0; i < 35; ++i) { w.clock.advance(Millis(10)); a.messenger->tick(); }
-    CHECK(w.net.sent - before >= 3);  // повтор каждые 100 мс
+    CHECK(w.net.sent - before >= 3);
     auto acked = a.messenger->onAck(to, seq);
     CHECK(acked.has_value());
-    CHECK(!a.messenger->onAck(to, seq).has_value());  // повторный/несопоставленный ACK игнорируется
+    CHECK(!a.messenger->onAck(to, seq).has_value());
     CHECK(!a.messenger->hasPending(to, seq));
 }
 
@@ -359,9 +350,9 @@ TEST(messenger_dedup_window) {
     CHECK(m.admit(peer, 5) == ReliableMessenger::Admission::Fresh);
     m.ack(peer, 5, 1);
     CHECK(m.admit(peer, 5) == ReliableMessenger::Admission::Replayed);
-    m.ack(peer, 2000, 1);                                          // H = 2000: окно 977..2000
-    CHECK(m.admit(peer, 5) == ReliableMessenger::Admission::Dropped);  // ниже окна: игнор, не исполняется заново
-    CHECK(m.admit(peer, 1500) == ReliableMessenger::Admission::Fresh); // пропуски допустимы
+    m.ack(peer, 2000, 1);
+    CHECK(m.admit(peer, 5) == ReliableMessenger::Admission::Dropped);
+    CHECK(m.admit(peer, 1500) == ReliableMessenger::Admission::Fresh);
 }
 
 int main() {
